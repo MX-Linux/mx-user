@@ -138,12 +138,12 @@ const UidRange &uidRange()
 // directory's *.conf files in alphabetical order), then /etc/sddm.conf. The
 // helper may write either /etc/sddm.conf.d/kde_settings.conf or /etc/sddm.conf,
 // so reading a single file can disagree with what was just configured.
-QString sddmAutologinUser()
+std::optional<QString> sddmAutologinUser()
 {
     QStringList files;
     for (const QString &dirPath : {QStringLiteral("/usr/lib/sddm/sddm.conf.d"), QStringLiteral("/etc/sddm.conf.d")}) {
         const QDir dir(dirPath);
-        const QStringList names = dir.entryList({QStringLiteral("*.conf")}, QDir::Files | QDir::Readable, QDir::Name);
+        const QStringList names = dir.entryList({QStringLiteral("*.conf")}, QDir::Files, QDir::Name);
         for (const QString &name : names) {
             files << dir.filePath(name);
         }
@@ -155,9 +155,12 @@ QString sddmAutologinUser()
         if (!QFileInfo::exists(file)) {
             continue;
         }
-        const QSettings conf(file, QSettings::IniFormat);
-        if (conf.contains(QStringLiteral("Autologin/User"))) {
-            user = conf.value(QStringLiteral("Autologin/User")).toString();
+        const auto value = readIniAutologin(file);
+        if (!value) {
+            return std::nullopt;
+        }
+        if (!value->isNull()) {
+            user = *value;
         }
     }
     return user;
@@ -1141,13 +1144,18 @@ void MainWindow::userComboBox_activated(const QString & /*unused*/)
         autologin = config->userForSeat(qEnvironmentVariable("XDG_SEAT", "seat0")) == user;
         break;
     }
-    case DisplayManager::Sddm: {
-        autologin = sddmAutologinUser() == user;
-        break;
-    }
+    case DisplayManager::Sddm:
     case DisplayManager::Plasmalogin: {
-        QSettings plasma_settings("/etc/plasmalogin.conf.d/autologin.conf", QSettings::NativeFormat);
-        autologin = plasma_settings.value("Autologin/User").toString() == user;
+        const QString path = QStringLiteral("/etc/plasmalogin.conf.d/autologin.conf");
+        const auto value = displayManager == DisplayManager::Sddm ? sddmAutologinUser()
+            : QFileInfo::exists(path) ? readIniAutologin(path) : std::optional<QString>(QString());
+        groupBox->setEnabled(value.has_value());
+        if (!value) {
+            groupBox->setToolTip(tr("Cannot read the automatic login settings."));
+            return;
+        }
+        groupBox->setToolTip(QString());
+        autologin = *value == user;
         break;
     }
     case DisplayManager::None:

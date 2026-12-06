@@ -27,6 +27,9 @@
 
 inline const QString starting_home {qEnvironmentVariable("HOME")};
 
+// No result indicates a read error. A null QString means the key is absent;
+// an explicitly empty key overrides lower-priority configuration files.
+[[nodiscard]] std::optional<QString> readIniAutologin(const QString &path);
 [[nodiscard]] QString currentLogname();
 [[nodiscard]] QString canonicalAccountHome(const QString &name);
 

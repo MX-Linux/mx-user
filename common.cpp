@@ -2,6 +2,8 @@
 
 #include <QDir>
 #include <QFile>
+#include <QSettings>
+#include <QTemporaryFile>
 #include <QRegularExpression>
 #include <QFileInfo>
 
@@ -128,4 +130,34 @@ std::optional<LightdmAutologin> readLightdmAutologin()
         }
     }
     return config;
+}
+
+std::optional<QString> readIniAutologin(const QString &path)
+{
+    // QSettings caches by filename, size and timestamp. Parse a private snapshot
+    // to see same-size atomic replacements even on a coarse-timestamp filesystem.
+    QFile input(path);
+    if (!input.open(QIODevice::ReadOnly)) {
+        return std::nullopt;
+    }
+    const QByteArray bytes = input.readAll();
+    QTemporaryFile snapshot(QStringLiteral("/tmp/mx-user-autologin-XXXXXX.ini"));
+    if (input.error() != QFileDevice::NoError || !snapshot.open() || snapshot.write(bytes) != bytes.size()
+        || !snapshot.flush()) {
+        return std::nullopt;
+    }
+    const QString name = snapshot.fileName();
+    if (name.isEmpty()) {
+        return std::nullopt;
+    }
+    QSettings settings(name, QSettings::IniFormat);
+    const QVariant value = settings.value(QStringLiteral("Autologin/User"));
+    if (settings.status() != QSettings::NoError) {
+        return std::nullopt;
+    }
+    if (!value.isValid()) {
+        return QString();
+    }
+    const QString user = value.toString();
+    return user.isEmpty() ? QStringLiteral("") : user;
 }

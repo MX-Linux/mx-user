@@ -1119,15 +1119,42 @@ QString accountWithHome(const QStringList &canonicalPaths)
     return true;
 }
 
+// Read the value with the GUI's INI parser, including quoted strings. Update
+// the Autologin section only when this file assigns it to the selected user.
+[[nodiscard]] bool updateAutologinAccount(const QString &path, const QString &before, const QString &after)
+{
+    const auto user = readIniAutologin(path);
+    if (!user) {
+        printError(QStringLiteral("Cannot read autologin settings from %1.").arg(path));
+        return false;
+    }
+    if (*user != before) {
+        return true;
+    }
+    if (!setIniValues(path, {QStringLiteral("[Autologin]")}, {{QStringLiteral("User"), after}})) {
+        return false;
+    }
+    const auto verified = readIniAutologin(path);
+    if (!verified || verified->isNull() || *verified != after) {
+        printError(QStringLiteral("Could not verify the autologin update in %1.").arg(path));
+        return false;
+    }
+    return true;
+}
+
 // The autologin user SDDM will actually use, and the file that sets it. Parsed
 // with QSettings exactly as the GUI reads it, so both always agree.
-[[nodiscard]] QString sddmEffectiveUser(QString *source = nullptr)
+[[nodiscard]] std::optional<QString> sddmEffectiveUser(QString *source = nullptr)
 {
     QString user;
     for (const QString &file : sddmConfFiles(false)) {
-        const QSettings conf(file, QSettings::IniFormat);
-        if (conf.contains(QStringLiteral("Autologin/User"))) {
-            user = conf.value(QStringLiteral("Autologin/User")).toString();
+        const auto value = readIniAutologin(file);
+        if (!value) {
+            printError(QStringLiteral("Cannot read SDDM autologin settings from %1.").arg(file));
+            return std::nullopt;
+        }
+        if (!value->isNull()) {
+            user = *value;
             if (source) {
                 *source = file;
             }
@@ -1192,6 +1219,32 @@ QString accountWithHome(const QStringList &canonicalPaths)
             printError(QStringLiteral("Could not verify the LightDM autologin override for [%1].").arg(section));
             return false;
         }
+    }
+    return true;
+}
+
+[[nodiscard]] bool replaceSddmUser(const QString &before, const QString &after)
+{
+    const auto original = sddmEffectiveUser();
+    if (!original) {
+        return false;
+    }
+    bool ok = true;
+    for (const QString &path : sddmConfFiles(true)) {
+        if (!updateAutologinAccount(path, before, after)) {
+            ok = false;
+        }
+    }
+    const QString expected = *original == before ? after : *original;
+    if (ok && *original == before && sddmEffectiveUser() == before) {
+        // A vendor drop-in still supplies the old account. The main file is
+        // loaded last, so an explicit local override also works for disable.
+        ok = ensureConfigFile(SddmConf)
+            && setIniValues(SddmConf, {QStringLiteral("[Autologin]")}, {{QStringLiteral("User"), after}});
+    }
+    if (!ok || sddmEffectiveUser() != expected) {
+        printError(QStringLiteral("Could not verify the SDDM autologin update."));
+        return false;
     }
     return true;
 }
@@ -1285,19 +1338,11 @@ QString accountWithHome(const QStringList &canonicalPaths)
     if (!replaceLightdmUser(user, QString())) {
         failed = 1;
     }
-    // Clear the user in every local SDDM file, since any of them may be the one
-    // that wins; then confirm SDDM no longer resolves to this user.
-    for (const QString &sddm : sddmConfFiles(true)) {
-        failed |= runTool(QStringLiteral("sed"), {"-i", QString("s/^User=%1[[:space:]]*$/User=/").arg(sedLiteral(user)), sddm});
-    }
-    QString source;
-    if (sddmEffectiveUser(&source) == user) {
-        printError(QStringLiteral("SDDM autologin for %1 is still set in %2").arg(user, source));
+    if (!replaceSddmUser(user, QString())) {
         failed = 1;
     }
     if (QFileInfo::exists(PlasmaConf)) {
-        failed |= runTool(QStringLiteral("sed"),
-                {"-i", QString("s/^User=%1[[:space:]]*$/User=/").arg(sedLiteral(user)), PlasmaConf});
+        failed |= !updateAutologinAccount(PlasmaConf, user, QString());
     }
     return failed != 0 ? 1 : 0;
 }
@@ -1332,13 +1377,11 @@ QString accountWithHome(const QStringList &canonicalPaths)
     if (!replaceLightdmUser(oldName, newName)) {
         failed = 1;
     }
-    for (const QString &sddm : sddmConfFiles(true)) {
-        failed |= runTool(QStringLiteral("sed"),
-                {"-i", QString("s/^User=%1[[:space:]]*$/User=%2/").arg(sedLiteral(oldName), newName), sddm});
+    if (!replaceSddmUser(oldName, newName)) {
+        failed = 1;
     }
     if (QFileInfo::exists(PlasmaConf)) {
-        failed |= runTool(QStringLiteral("sed"),
-                {"-i", QString("s/^User=%1[[:space:]]*$/User=%2/").arg(sedLiteral(oldName), newName), PlasmaConf});
+        failed |= !updateAutologinAccount(PlasmaConf, oldName, newName);
     }
     return failed != 0 ? 1 : 0;
 }
