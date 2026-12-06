@@ -144,6 +144,8 @@ if [[ $tag_only == false ]]; then
     mkdir "$stage"
     old_version=$(awk '$1=="pkgver" {print $3; exit}' <<< "$info")
     [[ $(printf '%s\n' "$old_version" "$pkgver" | sort -V | tail -1) == "$pkgver" ]] || die "AUR is already at newer version $old_version"
+    old_revision=$(awk '$1=="pkgrel" {print $3; exit}' <<< "$info")
+    [[ $old_revision =~ ^[1-9][0-9]*(\.[0-9]+)?$ ]] || die "invalid AUR pkgrel: $old_revision"
     # Prepare the entire update outside the AUR checkout. Only recipe paths go into the commit.
     git -C "$aur" archive HEAD | tar -x -C "$stage"
     files=(PKGBUILD .SRCINFO)
@@ -219,9 +221,15 @@ checksum=$(sha256sum "$work/archive"); checksum=${checksum%% *}
 
 # Rewrite only the project's archive in source=, retaining local hooks and other sources.
 base_info=$(cd "$stage" && makepkg --printsrcinfo)
-URL=$url REPO=$repo VERSION=$pkgver OLD_VERSION=$old_version perl -0777 -i -pe '
+revision=1
+revision_comment=
+if [[ $old_version == "$pkgver" ]]; then
+    revision=$old_revision
+    revision_comment=$(sed -nE 's/^pkgrel=[0-9]+(\.[0-9]+)?([[:blank:]]+#.*)$/\2/p' "$aur/PKGBUILD")
+fi
+URL=$url REPO=$repo VERSION=$pkgver REVISION=$revision REVISION_COMMENT=$revision_comment perl -0777 -i -pe '
     s/^pkgver=.*$/pkgver=$ENV{VERSION}/m or s/^(pkgname=.*\n)/${1}pkgver=$ENV{VERSION}\n/m;
-    s/^pkgrel=.*$/pkgrel=1/m if $ENV{OLD_VERSION} ne $ENV{VERSION};
+    s/^pkgrel=.*$/pkgrel=$ENV{REVISION}$ENV{REVISION_COMMENT}/m;
     s/^pkgver\(\)\s*\{.*?^\}\n//ms;
     s{^(source=\()(.*?)(\))}{
         my ($open,$sources,$close)=($1,$2,$3);
@@ -254,6 +262,18 @@ for i in "${!sources[@]}"; do
 done
 [[ $found == true ]] || die "could not identify the project archive in PKGBUILD"
 SUMS="${sums[*]}" perl -0777 -i -pe 's{^sha256sums=\(.*?\)}{"sha256sums=(" . join(" ",map { "\x27$_\x27" } split / /,$ENV{SUMS}) . ")"}mse' "$stage/PKGBUILD"
+# Compare the finished recipe at the currently published revision. Replaying
+# identical packaging is a no-op, while changed inputs need a newer pkgrel.
+if [[ $old_version == "$pkgver" ]]; then
+    for name in "${files[@]}"; do
+        [[ $name != .SRCINFO ]] || continue
+        if ! cmp -s -- "$stage/$name" "$aur/$name"; then
+            revision=$((10#${old_revision%%.*} + 1))
+            sed -Ei "s/^pkgrel=[0-9]+(\.[0-9]+)?/pkgrel=$revision/" "$stage/PKGBUILD"
+            break
+        fi
+    done
+fi
 (cd "$stage" && makepkg --printsrcinfo) > "$stage/.SRCINFO"
 awk -v v="$pkgver" -v c="$checksum" '$1=="pkgver" && $3==v {version=1} $1=="sha256sums" && $3==c {sum=1} END {exit !(version && sum)}' "$stage/.SRCINFO" || die "inconsistent generated .SRCINFO"
 
