@@ -33,6 +33,7 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QStringList>
+#include <QTemporaryFile>
 
 #include <cstdio>
 #include <grp.h>
@@ -576,15 +577,47 @@ const QString PlasmaConf = QStringLiteral("/etc/plasmalogin.conf.d/autologin.con
 [[nodiscard]] int opDelUser(const QStringList &args)
 {
     // <username> [--remove-home]
-    if (args.isEmpty() || !isUserName(args.constFirst())) {
-        printError(QStringLiteral("del-user requires a valid username"));
+    if (args.isEmpty() || !isUserName(args.constFirst()) || args.size() > 2
+        || (args.size() == 2 && args.at(1) != QLatin1String("--remove-home"))) {
+        printError(QStringLiteral("del-user requires <username> [--remove-home]"));
         return 1;
     }
     const QString user = args.constFirst();
     const bool removeHome = args.contains(QStringLiteral("--remove-home"));
     if (toolAvailable(QStringLiteral("deluser"))) {
-        return runTool(QStringLiteral("deluser"),
-                       removeHome ? QStringList {"--remove-home", user} : QStringList {user});
+        // Keep site settings (including backups and DHOME), overriding just the
+        // two deletion flags. deluser has no command-line option to clear them.
+        QTemporaryFile config(QStringLiteral("/run/mx-user-deluser-XXXXXX"));
+        if (!config.open()) {
+            printError(config.errorString());
+            return 1;
+        }
+        for (const QString &path : {QStringLiteral("/etc/adduser.conf"), QStringLiteral("/etc/deluser.conf")}) {
+            if (!QFileInfo::exists(path)) {
+                continue;
+            }
+            QFile source(path);
+            if (!source.open(QIODevice::ReadOnly)) {
+                printError(source.errorString());
+                return 1;
+            }
+            const QByteArray contents = source.readAll();
+            if (source.error() != QFileDevice::NoError || config.write(contents) != contents.size()
+                || config.write("\n") != 1) {
+                printError(QStringLiteral("Could not copy the deluser configuration"));
+                return 1;
+            }
+        }
+        const QByteArray scope = "REMOVE_HOME=0\nREMOVE_ALL_FILES=0\n";
+        if (config.write(scope) != scope.size() || !config.flush()) {
+            printError(config.errorString());
+            return 1;
+        }
+        QStringList delArgs {"--conf", config.fileName()};
+        if (removeHome) {
+            delArgs << "--remove-home";
+        }
+        return runTool(QStringLiteral("deluser"), delArgs << user);
     }
     if (toolAvailable(QStringLiteral("userdel"))) {
         return runTool(QStringLiteral("userdel"), removeHome ? QStringList {"-r", user} : QStringList {user});
