@@ -1416,17 +1416,14 @@ QString MainWindow::adminGroupName() const
 QString MainWindow::defaultShellPath() const
 {
     auto normalizedShell = [](QString shellPath) {
-        if (shellPath.startsWith("/bin/")) {
-            shellPath.replace(0, 5, "/usr/bin/");
-        } else if (shellPath.startsWith("/sbin/")) {
-            shellPath.replace(0, 6, "/usr/sbin/");
-        }
-        // Prefer bash over sh
-        if (shellPath.endsWith("/sh") && QFile::exists("/usr/bin/bash")) {
-            shellPath = "/usr/bin/bash";
-        }
-        if (!QFile::exists(shellPath)) {
-            shellPath = "/usr/bin/bash";
+        shellPath = shellPath.trimmed();
+        if (shellPath.endsWith("/sh") || !QFileInfo(shellPath).isExecutable()) {
+            for (const QString &bash : {QStringLiteral("/bin/bash"), QStringLiteral("/usr/bin/bash")}) {
+                const QString listed = listedLoginShell(bash);
+                if (!listed.isEmpty()) {
+                    return listed;
+                }
+            }
         }
         return shellPath;
     };

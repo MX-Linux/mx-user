@@ -161,3 +161,29 @@ std::optional<QString> readIniAutologin(const QString &path)
     const QString user = value.toString();
     return user.isEmpty() ? QStringLiteral("") : user;
 }
+
+QString listedLoginShell(const QString &requested)
+{
+    const QFileInfo info(requested);
+    if (!info.isFile() || !info.isExecutable()) {
+        return {};
+    }
+    QFile shells(QStringLiteral("/etc/shells"));
+    if (!shells.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return requested;
+    }
+    const QString canonical = info.canonicalFilePath();
+    QString alias;
+    while (!shells.atEnd()) {
+        const QString line = QString::fromUtf8(shells.readLine()).trimmed();
+        if (line == requested) {
+            return requested;
+        }
+        const bool binAlias = (line.startsWith("/bin/") || line.startsWith("/sbin/")) && requested == "/usr" + line;
+        const bool usrAlias = (requested.startsWith("/bin/") || requested.startsWith("/sbin/")) && line == "/usr" + requested;
+        if ((binAlias || usrAlias) && !canonical.isEmpty() && QFileInfo(line).canonicalFilePath() == canonical) {
+            alias = line;
+        }
+    }
+    return shells.error() == QFileDevice::NoError ? alias : QString();
+}

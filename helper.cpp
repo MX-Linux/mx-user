@@ -310,30 +310,6 @@ void printError(const QString &message)
     return true;
 }
 
-[[nodiscard]] bool isAllowedShell(const QString &path)
-{
-    if (!matchesPattern(path, QStringLiteral(R"(/[A-Za-z0-9._/-]+)")) || !hasNoTraversal(path)) {
-        return false;
-    }
-    const QFileInfo info(path);
-    if (!info.exists() || !info.isExecutable()) {
-        return false;
-    }
-    // Prefer membership in /etc/shells; if it is unreadable, accept any existing
-    // executable that already passed the character/traversal checks above.
-    QFile shells(QStringLiteral("/etc/shells"));
-    if (shells.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        while (!shells.atEnd()) {
-            const QString line = QString::fromUtf8(shells.readLine()).trimmed();
-            if (line == path) {
-                return true;
-            }
-        }
-        return false;
-    }
-    return true;
-}
-
 // --------------------------------------------------------------------------
 // Tool resolution and execution
 // --------------------------------------------------------------------------
@@ -489,13 +465,19 @@ const QString PlasmaConf = QStringLiteral("/etc/plasmalogin.conf.d/autologin.con
         return 1;
     }
     const QString user = args.at(0);
-    const QString shell = args.at(1);
+    const QString requested = args.at(1);
     const QString groups = args.size() == 3 ? args.at(2) : QString();
-    if (!isUserName(user) || !isAllowedShell(shell) || !isGroupList(groups)) {
+    if (!isUserName(user) || !matchesPattern(requested, QStringLiteral(R"(/[A-Za-z0-9._/-]+)"))
+        || !hasNoTraversal(requested) || !isGroupList(groups)) {
         printError(QStringLiteral("add-user: invalid parameters"));
         return 1;
     }
 
+    const QString shell = listedLoginShell(requested);
+    if (shell.isEmpty()) {
+        printError(QStringLiteral("The requested login shell is unavailable or unlisted."));
+        return 1;
+    }
     if (toolAvailable(QStringLiteral("adduser"))) {
         // Detect the option spelling supported by this adduser implementation.
         const ProcessResult help = runProcess(resolveTool(QStringLiteral("adduser")), {QStringLiteral("--help")});
