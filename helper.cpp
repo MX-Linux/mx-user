@@ -23,6 +23,8 @@
 // is validated before use. There is intentionally no generic "run this command"
 // entry point, so a caller cannot inject paths, options, scripts, or commands.
 
+#include "common.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -1060,6 +1062,15 @@ QString accountWithHome(const QString &canonicalPath)
             printError(QStringLiteral("A folder copy cannot use an entire account home. Nothing was copied."));
             return 1;
         }
+    }
+    const QString loginHome = canonicalAccountHome(currentLogname());
+    if (loginHome.isEmpty()) {
+        printError(QStringLiteral("Cannot identify the signed-in account's home. Nothing was copied."));
+        return 1;
+    }
+    if (loginHome == "/" || toSafe == loginHome || toSafe.startsWith(loginHome + '/') || loginHome.startsWith(toSafe + '/')) {
+        printError(QStringLiteral("The destination overlaps the signed-in account's home. Nothing was copied."));
+        return 1;
     }
     // A destination inside the source (or the reverse) would copy a tree into
     // itself, and in sync mode delete source files.

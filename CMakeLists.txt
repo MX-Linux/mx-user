@@ -119,6 +119,7 @@ configure_file(scripts/org.mxlinux.pkexec.mx-user-helper.policy.in ${CMAKE_BINAR
 
 # Define source files
 set(SOURCES
+    common.cpp
     main.cpp
     mainwindow.cpp
     cmd.cpp
@@ -155,6 +156,7 @@ add_executable(mx-user
 )
 
 add_executable(helper
+    common.cpp
     helper.cpp
 )
 

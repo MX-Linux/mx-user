@@ -24,3 +24,6 @@
 #include <QString>
 
 inline const QString starting_home {qEnvironmentVariable("HOME")};
+
+[[nodiscard]] QString currentLogname();
+[[nodiscard]] QString canonicalAccountHome(const QString &name);
