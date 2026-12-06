@@ -677,12 +677,37 @@ int opRewriteHomePaths(const QStringList &args)
                                   "<new-user> [<source-dir under the old user's home>]"));
         return 1;
     }
-    // Only rewrite text files that actually contain the old path. The `grep -I`
-    // test makes find skip binary files (SQLite databases, caches, browser
-    // profiles, images, ...), which `sed -i` would otherwise corrupt by treating
-    // them as text. find runs sed (batched via +) only on files the grep test
-    // selected.
-    //
+    // Recognize configuration by its location relative to the real home. Use
+    // GNU find's full-path ERE so a lookalike in Documents is never selected.
+    const QString ownerHome = canonicalHome(args.at(0));
+    const QString fromHome = sourceDir.isEmpty() ? ownerHome : canonicalHome(args.at(2));
+    if (ownerHome.isEmpty() || fromHome.isEmpty()) {
+        return 1;
+    }
+    if (!sourceDir.isEmpty() && QDir(fromHome).relativeFilePath(sourceDir) != QDir(ownerHome).relativeFilePath(dir)) {
+        printError(QStringLiteral("The copied configuration folders must have corresponding home-relative paths."));
+        return 1;
+    }
+    QString homePattern;
+    for (QChar ch : fromHome) {
+        if (QStringLiteral(R"(.^$[]()|*+?{}\)").contains(ch)) {
+            homePattern += QLatin1Char('\\');
+        }
+        homePattern += ch;
+    }
+    const QStringList configNames {
+        R"(\.config/(user-dirs\.dirs|gtk-[34]\.0/bookmarks|mimeapps\.list|menus/[^/]+\.menu))",
+        R"(\.config/(kdeglobals|plasma-org\.kde\.plasma\.desktop-appletsrc|plasmashellrc|dolphinrc|kwinrc|kglobalshortcutsrc|konsolerc|krunnerrc))",
+        R"(\.config/xfce4/(xfconf/xfce-perchannel-xml/[^/]+\.xml|panel/([^/]+/)*[^/]+\.desktop))",
+        R"((\.config/autostart|\.local/share/applications|Desktop)/[^/]+\.desktop)",
+        R"(\.local/share/(user-places|recently-used)\.xbel)",
+        R"(\.fluxbox/(menu|keys|startup|init|apps|overlay|windowmenu|slitlist))",
+        R"((\.mozilla/firefox|\.thunderbird)/(profiles\.ini|installs\.ini|[^/]+/(prefs|user)\.js))",
+        R"(\.(gtk-bookmarks|bashrc|bash_profile|bash_login|profile|xinitrc|xsession|xsessionrc))"
+    };
+    const QString configPattern = homePattern + "/(" + configNames.join('|') + ')';
+    const QStringList configFiles {"-regextype", "posix-extended", "-type", "f", "-regex", configPattern};
+
     // The old name must end the directory component: it has to be followed by
     // '/', the end of the line, whitespace, a quote, or a delimiter used in
     // config syntax (lists, key=value, URLs, markup). Anything else may continue
@@ -720,7 +745,7 @@ int opRewriteHomePaths(const QStringList &args)
                                "--"};
     if (sourceDir.isEmpty()) {
         return runTool(QStringLiteral("setpriv"), asOwner
-                           + QStringList {find, dir, "-type", "f", "-exec", grep, "-IqF", "-e", pattern, "{}", ";",
+                           + QStringList {find, "-P", dir} + configFiles + QStringList {"-exec", grep, "-IqF", "-e", pattern, "{}", ";",
                                           "-exec", sed, "-i", "-E", script, "{}", "+"});
     }
 
@@ -734,7 +759,7 @@ int opRewriteHomePaths(const QStringList &args)
         printError(QStringLiteral("rewrite-home-paths: xargs or setpriv is not available"));
         return 1;
     }
-    const ProcessResult listed = runProcess(find, {"-P", sourceDir, "-type", "f", "-printf", "%P\\0"});
+    const ProcessResult listed = runProcess(find, QStringList {"-P", sourceDir} + configFiles + QStringList {"-printf", "%P\\0"});
     if (!listed.started || listed.exitStatus != QProcess::NormalExit || listed.exitCode != 0) {
         writeAndFlush(stderr, listed.standardError);
         printError(QStringLiteral("rewrite-home-paths: could not list the copied files"));
@@ -744,7 +769,11 @@ int opRewriteHomePaths(const QStringList &args)
     QByteArray candidates;
     for (const QByteArray &rel : listed.standardOutput.split('\0')) {
         if (!rel.isEmpty()) {
-            candidates += destPrefix + rel + '\0';
+            const QString candidate = QFile::decodeName(destPrefix + rel);
+            const QFileInfo target(candidate);
+            if (target.isFile() && target.canonicalFilePath() == candidate && QFile::encodeName(candidate) == destPrefix + rel) {
+                candidates += destPrefix + rel + '\0';
+            }
         }
     }
     // grep lists the candidates that are text and contain the old path (missing
