@@ -539,6 +539,80 @@ const QString PlasmaConf = QStringLiteral("/etc/plasmalogin.conf.d/autologin.con
     return runTool(QStringLiteral("gpasswd"), {add ? "-a" : "-d", args.at(0), args.at(1)});
 }
 
+// Apply the operator's explicit edits in one authorization. Consult the current
+// group between edits; another administrator may already have made the change.
+[[nodiscard]] int opUpdateGroups(const QStringList &args)
+{
+    if (args.size() != 3 || !isUserName(args.at(0)) || !isGroupList(args.at(1)) || !isGroupList(args.at(2))) {
+        printError(QStringLiteral("update-groups requires <user> <removals> <additions>"));
+        return 1;
+    }
+    const QByteArray login = args.at(0).toLocal8Bit();
+    const passwd *account = getpwnam(login.constData());
+    if (!account) {
+        printError(QStringLiteral("Unknown account: %1").arg(args.at(0)));
+        return 1;
+    }
+    const gid_t primary = account->pw_gid;
+    const QStringList removals = args.at(1).split(',', Qt::SkipEmptyParts);
+    const QStringList additions = args.at(2).split(',', Qt::SkipEmptyParts);
+    for (const QString &g : additions) {
+        if (removals.contains(g)) {
+            printError(QStringLiteral("Conflicting membership changes for %1.").arg(g));
+            return 1;
+        }
+    }
+    enum class Change { Done, Needed, Refused };
+    const auto changeFor = [&](const QString &name, bool add) {
+        errno = 0;
+        const group *entry = getgrnam(name.toLocal8Bit().constData());
+        if (!entry) {
+            return !add && (errno == 0 || errno == ENOENT || errno == ESRCH) ? Change::Done : Change::Refused;
+        }
+        if (entry->gr_gid == primary) {
+            return add ? Change::Done : Change::Refused;
+        }
+        bool member = false;
+        for (char **it = entry->gr_mem; it && *it; ++it) {
+            if (login == *it) {
+                member = true;
+                break;
+            }
+        }
+        return member == add ? Change::Done : Change::Needed;
+    };
+    int status = 0;
+    for (bool add : {false, true}) {
+        const QStringList &groups = add ? additions : removals;
+        for (const QString &name : groups) {
+            const Change change = changeFor(name, add);
+            if (change == Change::Done) {
+                continue;
+            }
+            if (change == Change::Refused) {
+                printError(QStringLiteral("Cannot change supplementary membership in %1.").arg(name));
+                status = 1;
+                continue;
+            }
+            const QString tool = resolveTool(QStringLiteral("gpasswd"));
+            if (tool.isEmpty()) {
+                printError(QStringLiteral("Command is not available: gpasswd"));
+                return 127;
+            }
+            const auto result = runProcess(tool, {add ? "-a" : "-d", args.at(0), name});
+            if ((!result.started || result.exitStatus != QProcess::NormalExit || result.exitCode != 0)
+                && changeFor(name, add) != Change::Done) {
+                printError(QStringLiteral("Could not update membership in %1.").arg(name));
+                status = relayResult(result);
+                if (status == 126 || status == 127) {
+                    return status;
+                }
+            }
+        }
+    }
+    return status;
+}
+
 [[nodiscard]] int opSetGroups(const QStringList &args)
 {
     // <username> <comma-separated groups (may be empty)>
@@ -1410,6 +1484,9 @@ int main(int argc, char *argv[])
     }
     if (action == QLatin1String("group-remove-member")) {
         return opGroupMember(rest, false);
+    }
+    if (action == QLatin1String("update-groups")) {
+        return opUpdateGroups(rest);
     }
     if (action == QLatin1String("set-groups")) {
         return opSetGroups(rest);

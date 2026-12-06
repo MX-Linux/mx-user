@@ -46,8 +46,6 @@
 
 #include <cerrno>
 
-#include <vector>
-
 #ifndef VERSION
 #define VERSION "?.?.?.?"
 #endif
@@ -889,17 +887,30 @@ void MainWindow::applyMembership()
     if (!membershipLoaded) {
         return; // never replace the memberships with a list that was not fully read
     }
-    QStringList groups;
+    const QString user = userComboMembership->currentText();
+    QStringList additions, removals;
     for (int i = 0; i < listGroups->count(); ++i) {
-        auto *item = listGroups->item(i);
-        if (item && item->checkState() == Qt::Checked) {
-            groups << item->text();
+        const auto *item = listGroups->item(i);
+        if (!item->flags().testFlag(Qt::ItemIsUserCheckable)) {
+            continue;
+        }
+        const bool selected = item->checkState() == Qt::Checked;
+        if (selected != item->data(Qt::UserRole).toBool()) {
+            (selected ? additions : removals).append(item->text());
         }
     }
-    if (shell->runHelper({"set-groups", userComboMembership->currentText(), groups.join(',')})) {
+    if (additions.isEmpty() && removals.isEmpty()) {
+        buttonApply->setEnabled(false);
+        return;
+    }
+    QString output;
+    const bool success = shell->runHelper({"update-groups", user, removals.join(','), additions.join(',')}, &output);
+    buildListGroups();
+    buttonApply->setEnabled(false);
+    if (success) {
         QMessageBox::information(this, windowTitle(), tr("The changes have been applied."));
     } else if (!shell->elevationError()) {
-        QMessageBox::critical(this, windowTitle(), tr("Failed to apply group changes"));
+        QMessageBox::warning(this, windowTitle(), tr("Some group changes could not be applied.") + "\n" + output);
     }
 }
 
@@ -1087,7 +1098,15 @@ void MainWindow::setConnections()
     connect(entireRadioButton, &QRadioButton::clicked, this, &MainWindow::entireRadioButton_clicked);
     connect(fromUserComboBox, &QComboBox::textActivated, this, &MainWindow::fromUserComboBox_activated);
     connect(groupNameEdit, &QLineEdit::textEdited, this, &MainWindow::groupNameEdit_textEdited);
-    connect(listGroups, &QListWidget::itemChanged, this, [this] { buttonApply->setEnabled(membershipLoaded); });
+    connect(listGroups, &QListWidget::itemChanged, this, [this] {
+        bool changed = false;
+        for (int i = 0; membershipLoaded && !changed && i < listGroups->count(); ++i) {
+            const auto *item = listGroups->item(i);
+            changed = item->flags().testFlag(Qt::ItemIsUserCheckable)
+                && (item->checkState() == Qt::Checked) != item->data(Qt::UserRole).toBool();
+        }
+        buttonApply->setEnabled(changed);
+    });
     connect(mozillaRadioButton, &QRadioButton::clicked, this, &MainWindow::mozillaRadioButton_clicked);
     connect(radioAutologinNo, &QRadioButton::clicked, this, &MainWindow::radioAutologinNo_clicked);
     connect(radioAutologinYes, &QRadioButton::clicked, this, &MainWindow::radioAutologinYes_clicked);
@@ -1201,7 +1220,7 @@ void MainWindow::groupNameEdit_textEdited()
 void MainWindow::userComboMembership_activated(const QString & /*unused*/)
 {
     const bool loaded = buildListGroups();
-    buttonApply->setEnabled(loaded);
+    buttonApply->setEnabled(false);
     if (!loaded && !userComboMembership->currentText().isEmpty()) {
         QMessageBox::warning(this, windowTitle(),
                              tr("The group memberships of %1 could not be read, so they cannot be changed.")
@@ -1237,46 +1256,25 @@ bool MainWindow::buildListGroups()
         }
     }
     groupNamesLoaded = !groups.isEmpty();
+    const QString user = userComboMembership->currentText();
+    const passwd *pw = user.isEmpty() ? nullptr : getpwnam(user.toLocal8Bit().constData());
+    const group *primary = pw ? getgrgid(pw->pw_gid) : nullptr;
+    const QString primaryName = primary ? QString::fromLocal8Bit(primary->gr_name) : QString();
+    membershipLoaded = groupNamesLoaded && !primaryName.isEmpty();
     groups.sort();
     for (const QString &group : groups) {
+        // gpasswd changes the named group's member list. Two supplementary
+        // groups can share a GID while listing different members.
+        const auto member = isSupplementaryMember(user, group);
+        if (!member) {
+            membershipLoaded = false;
+        }
+        const bool checked = group == primaryName || member.value_or(false);
         auto *item = new QListWidgetItem;
         item->setText(group);
-        item->setCheckState(Qt::Unchecked);
+        item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+        item->setData(Qt::UserRole, checked);
         listGroups->addItem(item);
-    }
-    // Check the boxes for the groups that the current user belongs to
-    // (primary and supplementary, same set `id -nG` reports).
-    const QString user = userComboMembership->currentText();
-    if (groupNamesLoaded && !user.isEmpty()) {
-        const QByteArray userLocal8Bit = user.toLocal8Bit();
-        if (const passwd *pw = getpwnam(userLocal8Bit.constData())) {
-            int ngroups = 32;
-            std::vector<gid_t> gids(static_cast<size_t>(ngroups));
-            int ret = getgrouplist(userLocal8Bit.constData(), pw->pw_gid, gids.data(), &ngroups);
-            if (ret == -1) {
-                gids.resize(static_cast<size_t>(ngroups));
-                ret = getgrouplist(userLocal8Bit.constData(), pw->pw_gid, gids.data(), &ngroups);
-            }
-            // Only trust the buffer once a call actually succeeded: on a second
-            // failure (e.g. membership changing between the two calls), ngroups
-            // may exceed what's meaningfully filled, and blindly resizing/reading
-            // it would offer gid 0 (root) as if the user belonged to it.
-            if (ret != -1) {
-                gids.resize(static_cast<size_t>(ngroups));
-                bool complete = true;
-                for (gid_t gid : gids) {
-                    if (const struct group *gr = getgrgid(gid)) {
-                        auto list = listGroups->findItems(QString::fromLocal8Bit(gr->gr_name), Qt::MatchExactly);
-                        while (!list.isEmpty()) {
-                            list.takeFirst()->setCheckState(Qt::Checked);
-                        }
-                    } else {
-                        complete = false;
-                    }
-                }
-                membershipLoaded = complete;
-            }
-        }
     }
     listGroups->setEnabled(membershipLoaded);
     return membershipLoaded;
