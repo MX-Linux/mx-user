@@ -156,6 +156,7 @@ add_executable(mx-user
 )
 
 add_executable(helper
+    profilecopy.cpp
     common.cpp
     helper.cpp
 )

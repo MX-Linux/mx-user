@@ -24,6 +24,7 @@
 // entry point, so a caller cannot inject paths, options, scripts, or commands.
 
 #include "common.h"
+#include "profilecopy.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -33,19 +34,11 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QScopeGuard>
 #include <QSettings>
 #include <QStringList>
 #include <QTemporaryFile>
 
-#include <cerrno>
 #include <cstdio>
-#include <cstring>
-#include <fcntl.h>
-#include <linux/openat2.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <unistd.h>
 #include <grp.h>
 #include <pwd.h>
 
@@ -270,10 +263,10 @@ void printError(const QString &message)
     return true;
 }
 
-// rsync destinations are restricted to the only places the GUI is meant to copy
+// Copy destinations are restricted to the only places the GUI is meant to copy
 // into: anywhere under /home (another user's profile) or under a removable-media
-// mount root. This is an allowlist, not a denylist — a root-run rsync (including
-// the destructive sync/--delete-after mode) therefore can never target an
+// mount root. This is an allowlist, not a denylist — a root-run transfer (including
+// the destructive sync mode) therefore can never target an
 // unexpected top-level location such as /opt, /srv, /tmp, /run or a bare mount root.
 [[nodiscard]] bool isAllowedCopyDestination(const QString &path)
 {
@@ -286,7 +279,7 @@ void printError(const QString &message)
     return false;
 }
 
-// Validate an rsync destination: absolute, traversal-free, and within an allowed
+// Validate a copy destination: absolute, traversal-free, and within an allowed
 // destination root (checked on the symlink-resolved path so a symlink into, say,
 // /etc cannot slip through).
 [[nodiscard]] bool resolveCopyDestination(const QString &requested, QString *safe)
@@ -297,7 +290,7 @@ void printError(const QString &message)
     const QString clean = QDir::cleanPath(requested);
     QString resolved = QFileInfo(clean).canonicalFilePath();
     if (resolved.isEmpty()) {
-        // rsync creates the final directory if its parent exists.
+        // The transfer creates the final directory if its parent exists.
         const QString name = QFileInfo(clean).fileName();
         if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")) {
             return false;
@@ -349,7 +342,6 @@ void printError(const QString &message)
 {
     static const QHash<QString, QStringList> commands {
         {"addgroup", {"/usr/sbin/addgroup", "/sbin/addgroup", "/usr/bin/addgroup"}},
-        {"bwrap", {"/usr/bin/bwrap"}},
         {"adduser", {"/usr/sbin/adduser", "/sbin/adduser", "/usr/bin/adduser"}},
         {"delgroup", {"/usr/sbin/delgroup", "/sbin/delgroup", "/usr/bin/delgroup"}},
         {"deluser", {"/usr/sbin/deluser", "/sbin/deluser", "/usr/bin/deluser"}},
@@ -362,7 +354,6 @@ void printError(const QString &message)
         {"killall", {"/usr/bin/killall", "/bin/killall"}},
         {"passwd", {"/usr/bin/passwd", "/sbin/passwd", "/bin/passwd"}},
         {"rm", {"/usr/bin/rm", "/bin/rm"}},
-        {"rsync", {"/usr/bin/rsync"}},
         {"sed", {"/usr/bin/sed", "/bin/sed"}},
         {"setpriv", {"/usr/bin/setpriv", "/bin/setpriv"}},
         {"timeout", {"/usr/bin/timeout", "/bin/timeout"}},
@@ -852,126 +843,6 @@ int opRewriteHomePaths(const QStringList &args)
                    {safe + "/.openoffice.org", "-type", "f", "-name", ".lock", "-delete"});
 }
 
-// The strings passed here are already canonical and policy-checked. Open the
-// complete path in one lookup which refuses symlinks in every component.
-int openCopyDirectory(const QString &path)
-{
-    struct open_how how {};
-    how.flags = O_DIRECTORY | O_PATH | O_CLOEXEC;
-    how.resolve = RESOLVE_NO_SYMLINKS;
-    return static_cast<int>(syscall(SYS_openat2, AT_FDCWD, QFile::encodeName(path).constData(), &how, sizeof(how)));
-}
-
-int openCopyDestination(const QString &path)
-{
-    const int existing = openCopyDirectory(path);
-    if (existing >= 0 || errno != ENOENT) {
-        return existing;
-    }
-    const QFileInfo target(path);
-    const int parent = openCopyDirectory(target.path());
-    if (parent < 0) {
-        return -1;
-    }
-    const auto closeParent = qScopeGuard([parent] { close(parent); });
-    const QByteArray name = QFile::encodeName(target.fileName());
-    if (mkdirat(parent, name.constData(), 0700) != 0 && errno != EEXIST) {
-        return -1;
-    }
-    return openat(parent, name.constData(), O_DIRECTORY | O_NOFOLLOW | O_PATH | O_CLOEXEC);
-}
-
-// Make only rsync and its public runtime libraries visible alongside the two
-// transfer roots. Trace the installed system binary with a clean environment
-// so the mounts follow distribution and architecture-specific library paths.
-bool appendRsyncRuntime(const QString &rsync, QStringList &mounts)
-{
-    QProcess loader;
-    QProcessEnvironment environment;
-    environment.insert("LC_ALL", "C");
-    environment.insert("LD_TRACE_LOADED_OBJECTS", "1");
-    loader.setProcessEnvironment(environment);
-    loader.start(rsync, {});
-    if (!loader.waitForStarted() || !loader.waitForFinished() || loader.exitStatus() != QProcess::NormalExit
-        || loader.exitCode() != 0) {
-        return false;
-    }
-    QStringList files {rsync};
-    QStringList libraryDirs;
-    for (const QByteArray &line : loader.readAllStandardOutput().split('\n')) {
-        for (const QByteArray &field : line.simplified().split(' ')) {
-            if (field.startsWith('/')) {
-                const QString file = QFile::decodeName(field);
-                if (!files.contains(file)) {
-                    files << file;
-                    libraryDirs << QFileInfo(file).path();
-                }
-            }
-        }
-    }
-    for (const QString &file : std::as_const(files)) {
-        const QFileInfo info(file);
-        if (!info.isFile() || info.ownerId() != 0 || !(info.permissions() & QFileDevice::ReadOther)) {
-            return false;
-        }
-        mounts << "--ro-bind" << file << file;
-    }
-    libraryDirs.removeDuplicates();
-    mounts << "--setenv" << "LD_LIBRARY_PATH" << libraryDirs.join(':');
-    return true;
-}
-
-int runConfinedRsync(const QString &source, const QString &destination, QStringList rsyncArgs)
-{
-    const QString rsync = resolveTool(QStringLiteral("rsync"));
-    const QString bwrap = resolveTool(QStringLiteral("bwrap"));
-    if (rsync.isEmpty() || bwrap.isEmpty()) {
-        printError(QStringLiteral("Copying requires rsync and bubblewrap."));
-        return 1;
-    }
-    QStringList args {"--unshare-pid", "--unshare-net", "--die-with-parent", "--clearenv",
-                      "--dev-bind", "/dev/null", "/dev/null"};
-    if (!appendRsyncRuntime(rsync, args)) {
-        printError(QStringLiteral("Could not load the system rsync runtime."));
-        return 1;
-    }
-    const int from = openCopyDirectory(source);
-    if (from < 0) {
-        printError(QStringLiteral("Could not open source %1: %2").arg(source, QString::fromLocal8Bit(strerror(errno))));
-        return 1;
-    }
-    const auto closeFrom = qScopeGuard([from] { close(from); });
-    const int to = openCopyDestination(destination);
-    if (to < 0) {
-        printError(QStringLiteral("Could not open destination %1: %2").arg(destination, QString::fromLocal8Bit(strerror(errno))));
-        return 1;
-    }
-    const auto closeTo = qScopeGuard([to] { close(to); });
-    args << "--ro-bind-fd" << QString::number(from) << "/source"
-         << "--bind-fd" << QString::number(to) << "/destination" << "--remount-ro" << "/"
-         << "--cap-drop" << "ALL";
-    for (const QString &cap : {"CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID", "CAP_MKNOD"}) {
-        args << "--cap-add" << cap;
-    }
-    args << "--" << rsync;
-    rsyncArgs << "--numeric-ids" << "/source/" << "/destination/";
-    QProcess process;
-    process.setProcessChannelMode(QProcess::ForwardedChannels);
-    process.setChildProcessModifier([from, to] {
-        if (fcntl(from, F_SETFD, 0) < 0 || fcntl(to, F_SETFD, 0) < 0) {
-            _exit(1);
-        }
-    });
-    process.start(bwrap, args + rsyncArgs);
-    if (!process.waitForStarted()) {
-        printError(process.errorString());
-        return 1;
-    }
-    process.closeWriteChannel();
-    process.waitForFinished(-1);
-    return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : 1;
-}
-
 // A browsed destination has no login name attached to it. Check account homes
 // by location so aliases and accounts with a nonstandard home are covered.
 QString accountWithHome(const QStringList &canonicalPaths)
@@ -994,7 +865,7 @@ QString accountWithHome(const QStringList &canonicalPaths)
     // <from-user> <from-dir under that home> <to-dir> <sync|copy> [<to-user>] [--folder|--home]
     //
     // With <to-user>, this is a copy into that account: <to-dir> must resolve
-    // inside its home, and everything rsync writes is owned by that account. All
+    // inside its home, and everything the transfer writes is owned by that account. All
     // of this is checked before anything is transferred, so a destination that
     // links out of the home (e.g. ~/Documents -> /media/data/Documents) is
     // refused up front rather than copied into and then left with the source
@@ -1090,15 +961,8 @@ QString accountWithHome(const QStringList &canonicalPaths)
         printError(QStringLiteral("The source and destination folders overlap. Nothing was copied."));
         return 1;
     }
-    QStringList rsyncArgs {"-a", "--info=progress2"};
-    if (sync) {
-        rsyncArgs << "--delete-after";
-    }
-    if (toAccount) {
-        // Numeric IDs: the account's login group need not share its name.
-        rsyncArgs << QStringLiteral("--chown=%1:%2").arg(toUid).arg(toGid);
-    }
-    return runConfinedRsync(fromSafe, toSafe, rsyncArgs);
+    const auto owner = toAccount ? std::optional {CopyOwner {toUid, toGid}} : std::nullopt;
+    return static_cast<int>(copyProfile(fromSafe, toSafe, sync, owner));
 }
 
 // In every section of the INI-style file `path` whose header is one of

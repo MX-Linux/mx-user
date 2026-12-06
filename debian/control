@@ -12,11 +12,8 @@ Vcs-Browser: https://github.com/mx-linux/mx-user
 Package: mx-user
 Architecture: any
 Depends: adduser,
-         bubblewrap (>= 0.8.0-2+deb12u1),
-         bubblewrap (<< 0.9~) | bubblewrap (>= 0.10.0),
          libzxcvbn0,
          pkexec | policykit-1,
-         rsync,
          ${misc:Depends},
          ${shlibs:Depends}
 Description: MX User Manager

@@ -19,6 +19,7 @@
 */
 
 #include "mainwindow.h"
+#include "profilecopy.h"
 #include "about.h"
 #include "common.h"
 #include "passedit.h"
@@ -577,12 +578,12 @@ void MainWindow::applyDesktop()
     });
     // For a copy into an account, the helper confines the destination to that
     // account's home and gives it ownership of everything it writes.
-    QStringList rsyncArgs {"rsync-copy", job.fromUser, fromDir, toDir, job.sync ? "sync" : "copy"};
+    QStringList copyArgs {"rsync-copy", job.fromUser, fromDir, toDir, job.sync ? "sync" : "copy"};
     if (!job.toIsDir) {
-        rsyncArgs << job.toUser;
+        copyArgs << job.toUser;
     }
-    rsyncArgs << (job.entire ? "--home" : "--folder");
-    syncDone(shell->runHelper(rsyncArgs), job);
+    copyArgs << (job.entire ? "--home" : "--folder");
+    syncDone(shell->runHelper(copyArgs), job);
     disconnect(conn);
     for (int tab = 0; tab < Tab::MAX; ++tab) {
         tabWidget->setTabEnabled(tab, true);
@@ -969,7 +970,7 @@ void MainWindow::syncDone(bool success, const CopyJob &job)
     // Captured before any follow-up helper call replaces the output buffer.
     const QString failureOutput = success ? QString() : shell->readAllOutput();
     // A browsed directory is not a managed home: there is nothing to fix up.
-    // Ownership of a copy into an account was already set by rsync.
+    // Ownership of a copy into an account was already set during the transfer.
     if (success && !job.toIsDir) {
         // Fix "home/<from>" references for entire-home or .mozilla copies, only in
         // the files that came from the source.
@@ -992,7 +993,12 @@ void MainWindow::syncDone(bool success, const CopyJob &job)
             shell->runHelper({"clean-openoffice-locks", job.toUser, job.toDir}, nullptr, nullptr, QuietMode::Yes);
         }
     }
-    if (success) {
+    const bool metadataWarning = !success && job.toIsDir && shell->exitStatus() == QProcess::NormalExit
+        && shell->exitCode() == static_cast<int>(ProfileCopyResult::MetadataWarning);
+    if (metadataWarning) {
+        syncStatusEdit->setText(job.sync ? tr("Synchronization completed with metadata warnings.")
+                                         : tr("Copy completed with metadata warnings."));
+    } else if (success) {
         syncStatusEdit->setText(job.sync ? tr("Synchronizing desktop...ok") : tr("Copying desktop...ok"));
     } else {
         syncStatusEdit->setText(job.sync ? tr("Synchronizing desktop...failed") : tr("Copying desktop...failed"));
@@ -1000,11 +1006,18 @@ void MainWindow::syncDone(bool success, const CopyJob &job)
     syncProgressBar->setValue(syncProgressBar->maximum());
     setCursor(QCursor(Qt::ArrowCursor));
     if (!success && !shell->elevationError()) {
-        // Show why the helper refused or rsync failed: the last line of its
+        // Show why the helper refused or the transfer failed: the last line of its
         // output (earlier lines are progress updates).
         const QStringList lines = failureOutput.split(QRegularExpression("[\\r\\n]+"), Qt::SkipEmptyParts);
-        QMessageBox::critical(this, windowTitle(),
-                              lines.isEmpty() ? tr("The copy failed.") : lines.constLast().trimmed());
+        if (metadataWarning) {
+            QString msg = tr("The files were transferred, but some ownership, permissions or timestamps could not be preserved.");
+            if (!lines.isEmpty()) {
+                msg += "\n\n" + lines.constLast().trimmed();
+            }
+            QMessageBox::warning(this, windowTitle(), msg);
+        } else {
+            QMessageBox::critical(this, windowTitle(), lines.isEmpty() ? tr("The copy failed.") : lines.constLast().trimmed());
+        }
     }
 }
 

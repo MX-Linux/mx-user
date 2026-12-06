@@ -44,8 +44,8 @@ struct CopyJob
 {
     QString fromUser;
     QString toUser;
-    QString fromDir;           // rsync source, under fromUser's home
-    QString toDir;             // final rsync destination, including any subdirectory
+    QString fromDir;           // copy source, under fromUser's home
+    QString toDir;             // final copy destination, including any subdirectory
     bool toIsDir = false;      // destination is a browsed directory, not a user account
     bool entire = false;       // entire-home copy (enables ~/.recently-used and lock cleanup)
     bool rewritePaths = false; // rewrite "home/<from>" references (entire-home or .mozilla copy)
