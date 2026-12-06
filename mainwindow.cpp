@@ -1256,6 +1256,11 @@ bool MainWindow::buildListGroups()
     groupNamesLoaded = false;
     listGroups->clear();
     // Read /etc/group and add all the groups in the listGroups
+    const QString user = userComboMembership->currentText();
+    const QByteArray userLocal8Bit = user.toLocal8Bit();
+    const passwd *pw = user.isEmpty() ? nullptr : getpwnam(userLocal8Bit.constData());
+    const std::optional<gid_t> primary = pw ? std::optional<gid_t>(pw->pw_gid) : std::nullopt;
+    QSet<QString> primaryNames;
     QStringList groups;
     QFile groupFile(QStringLiteral("/etc/group"));
     if (groupFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -1266,29 +1271,43 @@ bool MainWindow::buildListGroups()
                 const QString name = QString::fromUtf8(line).section(':', 0, 0).trimmed();
                 if (!name.isEmpty()) {
                     groups << name;
+                    bool ok = false;
+                    const uint gid = line.split(':').value(2).toUInt(&ok);
+                    if (ok && primary && gid == *primary) {
+                        primaryNames.insert(name);
+                    }
                 }
             }
         }
     }
     groupNamesLoaded = !groups.isEmpty();
-    const QString user = userComboMembership->currentText();
-    const passwd *pw = user.isEmpty() ? nullptr : getpwnam(user.toLocal8Bit().constData());
-    const group *primary = pw ? getgrgid(pw->pw_gid) : nullptr;
-    const QString primaryName = primary ? QString::fromLocal8Bit(primary->gr_name) : QString();
-    membershipLoaded = groupNamesLoaded && !primaryName.isEmpty();
+    if (primary && tabWidget->currentIndex() == Tab::GroupMembership) {
+        // NSS can resolve a primary group which has no local /etc/group row.
+        if (const group *entry = getgrgid(*primary)) {
+            const QString name = QString::fromLocal8Bit(entry->gr_name);
+            primaryNames.insert(name);
+            if (!groups.contains(name)) {
+                groups << name;
+            }
+        }
+    }
+    membershipLoaded = groupNamesLoaded && primary && !primaryNames.isEmpty();
     groups.sort();
     for (const QString &group : groups) {
-        // gpasswd changes the named group's member list. Two supplementary
-        // groups can share a GID while listing different members.
-        const auto member = isSupplementaryMember(user, group);
+        const bool isPrimary = primaryNames.contains(group);
+        const auto member = isPrimary ? std::optional<bool>(true) : isSupplementaryMember(user, group);
         if (!member) {
             membershipLoaded = false;
         }
-        const bool checked = group == primaryName || member.value_or(false);
+        const bool checked = member.value_or(false);
         auto *item = new QListWidgetItem;
         item->setText(group);
         item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
         item->setData(Qt::UserRole, checked);
+        if (isPrimary) {
+            item->setFlags(item->flags() & ~(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled));
+            item->setToolTip(tr("Primary group"));
+        }
         listGroups->addItem(item);
     }
     listGroups->setEnabled(membershipLoaded);
