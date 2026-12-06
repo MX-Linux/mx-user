@@ -272,10 +272,9 @@ DisplayManager MainWindow::detectDisplayManager() const
 
 void MainWindow::refreshOptions()
 {
+    const QSignalBlocker blocker(userComboBox);
     userComboBox->clear();
     userComboBox->addItems(users);
-    checkGroups->setChecked(false);
-    checkMozilla->setChecked(false);
     // Load the autologin state of the preselected user (also resets the radios).
     userComboBox_activated(userComboBox->currentText());
     // Autologin options only make sense when a supported login manager is running.
@@ -404,6 +403,7 @@ void MainWindow::applyOptions()
         if (!groupNamesLoaded) {
             reportFailure(windowTitle(), tr("Could not read the system groups. Group membership was not restored."));
         } else if (extra_groups_list.isEmpty()) {
+            checkGroups->setChecked(false);
             QMessageBox::information(this, windowTitle(),
                                      tr("No default extra groups are configured on this system."));
         } else {
@@ -431,6 +431,7 @@ void MainWindow::applyOptions()
                     new_group_list << adminGroup;
                 }
                 if (shell->runHelper({"set-groups", user, new_group_list.join(',')}, &output)) {
+                    checkGroups->setChecked(false);
                     QMessageBox::information(this, windowTitle(), tr("User group membership was restored."));
                 } else {
                     reportFailure(windowTitle(), tr("Could not restore the user's group membership."));
@@ -441,6 +442,7 @@ void MainWindow::applyOptions()
     // Reset Mozilla configs
     if (checkMozilla->isChecked()) {
         if (shell->runHelper({"remove-home-path", user, home + "/.mozilla"}, &output)) {
+            checkMozilla->setChecked(false);
             QMessageBox::information(this, windowTitle(), tr("Mozilla settings were reset."));
         } else {
             reportFailure(windowTitle(), tr("Could not reset the Mozilla settings."));
@@ -456,7 +458,7 @@ void MainWindow::applyOptions()
         } else {
             reportFailure(tr("Autologin options"),
                           tr("Autologin could not be disabled for the '%1' account.").arg(user));
-            userComboBox_activated(user); // show the actual autologin state again
+            loadAutologin(user);
         }
     } else if (radioAutologinYes->isChecked() && !autologinLoaded) {
         // The helper configures only the running display manager; supply the
@@ -497,11 +499,11 @@ void MainWindow::applyOptions()
         } else {
             reportFailure(tr("Autologin options"),
                           tr("Autologin could not be enabled for the '%1' account.").arg(user));
-            userComboBox_activated(user); // show the actual autologin state again
+            loadAutologin(user);
         }
     }
     setCursor(QCursor(Qt::ArrowCursor));
-    buttonApply->setEnabled(false);
+    updateOptionsApply();
 }
 
 void MainWindow::applyDesktop()
@@ -1114,7 +1116,7 @@ void MainWindow::setConnections()
     connect(syncRadioButton, &QRadioButton::clicked, this, &MainWindow::syncRadioButton_clicked);
     connect(tabWidget, &QTabWidget::currentChanged, this, &MainWindow::tabWidget_currentChanged);
     connect(toUserComboBox, &QComboBox::textActivated, this, &MainWindow::toUserComboBox_activated);
-    connect(userComboBox, &QComboBox::textActivated, this, &MainWindow::userComboBox_activated);
+    connect(userComboBox, &QComboBox::currentTextChanged, this, &MainWindow::userComboBox_activated);
     connect(userComboMembership, &QComboBox::textActivated, this, &MainWindow::userComboMembership_activated);
     connect(userNameEdit, &QLineEdit::textEdited, this, &MainWindow::userNameEdit_textEdited);
 }
@@ -1136,9 +1138,17 @@ void MainWindow::fromUserComboBox_activated(const QString & /*unused*/)
     toUserComboBox->addItem(tr("browse..."));
 }
 
-void MainWindow::userComboBox_activated(const QString & /*unused*/)
+void MainWindow::userComboBox_activated(const QString &user)
 {
+    checkGroups->setChecked(false);
+    checkGroups->setEnabled(!user.isEmpty() && user != "root");
+    checkMozilla->setChecked(false);
     buttonApply->setDisabled(true);
+    loadAutologin(user);
+}
+
+void MainWindow::loadAutologin(const QString &user)
+{
     radioAutologinNo->setAutoExclusive(false);
     radioAutologinNo->setChecked(false);
     radioAutologinNo->setAutoExclusive(true);
@@ -1146,7 +1156,6 @@ void MainWindow::userComboBox_activated(const QString & /*unused*/)
     radioAutologinYes->setChecked(false);
     radioAutologinYes->setAutoExclusive(true);
     autologinLoaded = false;
-    const QString user = userComboBox->currentText();
     if (user.isEmpty()) {
         return;
     }
@@ -1481,7 +1490,6 @@ void MainWindow::buttonApply_clicked()
         setCursor(QCursor(Qt::WaitCursor));
         applyOptions();
         setCursor(QCursor(Qt::ArrowCursor));
-        buttonApply->setEnabled(false);
         break;
     case Tab::Copy:
         applyDesktop();
@@ -1647,20 +1655,27 @@ void MainWindow::comboRenameUser_activated(const QString & /*unused*/)
 
 void MainWindow::checkGroups_stateChanged(Qt::CheckState /*unused*/)
 {
-    buttonApply->setEnabled(userComboBox->currentText() != tr("none"));
+    updateOptionsApply();
 }
 
 void MainWindow::checkMozilla_stateChanged(Qt::CheckState /*unused*/)
 {
-    buttonApply->setEnabled(userComboBox->currentText() != tr("none"));
+    updateOptionsApply();
 }
 
 void MainWindow::radioAutologinYes_clicked()
 {
-    buttonApply->setEnabled(userComboBox->currentText() != tr("none"));
+    updateOptionsApply();
 }
 
 void MainWindow::radioAutologinNo_clicked()
 {
-    buttonApply->setEnabled(userComboBox->currentText() != tr("none"));
+    updateOptionsApply();
+}
+
+void MainWindow::updateOptionsApply()
+{
+    const bool loginChanged = displayManager != DisplayManager::None && groupBox->isEnabled()
+        && radioAutologinYes->isChecked() != autologinLoaded;
+    buttonApply->setEnabled(userComboBox->currentIndex() >= 0 && (checkGroups->isChecked() || checkMozilla->isChecked() || loginChanged));
 }

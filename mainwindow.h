@@ -125,6 +125,8 @@ private:
     class PassEdit *passChange;
     class PassEdit *passUser;
     void setConnections();
+    void updateOptionsApply();
+    void loadAutologin(const QString &user);
     [[nodiscard]] DisplayManager detectDisplayManager() const;
     [[nodiscard]] QString adminGroupName() const;
     [[nodiscard]] QString defaultShellPath() const;
