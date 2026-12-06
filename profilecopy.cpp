@@ -32,8 +32,7 @@ using Name = std::string;
 
 enum class Warning { Metadata, SourceChanged, SkippedEntry };
 
-// A live profile can change or contain an unreadable mount. A failed source
-// read skips that entry, while destination I/O errors stop the transfer.
+// A live profile can change or contain an unreadable mount.
 class SourceError : public std::runtime_error
 {
 public:
@@ -44,14 +43,32 @@ public:
 
 // Only a lookup of a listed child name can establish that it vanished or
 // changed type. Errors reading an already-open handle remain read failures.
-int checkSourceLookup(int result, const Name &path)
+int checkSourceLookup(int result, const Name &path, bool reopeningDirectory = false)
 {
     if (result < 0) {
         const int error = errno;
-        const auto kind = error == ENOENT || error == ENOTDIR ? Warning::SourceChanged : Warning::SkippedEntry;
+        const bool changed = error == ENOENT || error == ENOTDIR || (reopeningDirectory && error == ELOOP);
+        const auto kind = changed ? Warning::SourceChanged : Warning::SkippedEntry;
         throw SourceError(std::system_error(error, std::generic_category(), path).what(), kind);
     }
     return result;
+}
+
+class DestinationEntryError : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
+// Use only for operations on a single destination name. In particular, an
+// EINVAL from an overlap check or an error setting required ownership is fatal.
+[[noreturn]] void failDestinationEntry(const Name &path, int error = errno)
+{
+    if (error == EINVAL || error == ENAMETOOLONG || error == EACCES || error == EPERM
+        || error == EEXIST || error == ENOTEMPTY) {
+        throw DestinationEntryError(std::system_error(error, std::generic_category(), path).what());
+    }
+    fail(path, error);
 }
 
 template<typename F>
@@ -92,6 +109,15 @@ private:
 };
 
 constexpr int directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+
+Fd openDestinationChild(int dir, const Name &name, int flags, const Name &path)
+{
+    const int fd = openat(dir, name.c_str(), flags);
+    if (fd < 0) {
+        failDestinationEntry(path);
+    }
+    return Fd(fd, path);
+}
 
 // Policy validation returns canonical paths. Walk from / one directory handle
 // at a time, refusing symlinks even if an entry changed since validation.
@@ -161,6 +187,7 @@ struct Entry
 {
     struct stat st {};
     bool readable = true;
+    bool pruneUnlisted = true;
     std::map<Name, Entry> children;
 };
 
@@ -210,7 +237,7 @@ public:
             try {
                 checkSourceLookup(fstatat(dir, name.c_str(), &child.st, AT_SYMLINK_NOFOLLOW), childPath);
                 if (S_ISDIR(child.st.st_mode)) {
-                    Fd childDir(checkSourceLookup(openat(dir, name.c_str(), directoryFlags), childPath), childPath);
+                    Fd childDir(checkSourceLookup(openat(dir, name.c_str(), directoryFlags), childPath, true), childPath);
                     readSource([&] {
                         verifyIdentity(info(childDir.get(), childPath), child, childPath);
                         scan(childDir.get(), child, childPath);
@@ -238,6 +265,12 @@ public:
             } catch (const SourceError &error) {
                 child.readable = false;
                 warn(error.what(), error.kind);
+            } catch (const DestinationEntryError &error) {
+                child.readable = false;
+                // The target may normalize names differently (e.g. on FAT).
+                // Preserve unrecognized siblings here, but sync other copied directories.
+                entry.pruneUnlisted = false;
+                warn(error.what());
             }
         }
         setAttributes(to, entry.st, path);
@@ -265,7 +298,9 @@ public:
             const Name childPath = path + "/" + name;
             const auto it = entry.children.find(name);
             if (it == entry.children.end()) {
-                removeEntry(dir, name, childPath);
+                if (entry.pruneUnlisted) {
+                    removeEntry(dir, name, childPath);
+                }
             } else if (it->second.readable && S_ISDIR(it->second.st.st_mode)) {
                 Fd child(openat(dir, name.c_str(), directoryFlags), childPath);
                 prune(child.get(), it->second, childPath);
@@ -350,18 +385,21 @@ private:
         struct stat dest {};
         const bool exists = fstatat(to, name.c_str(), &dest, AT_SYMLINK_NOFOLLOW) == 0;
         if (!exists && errno != ENOENT) {
-            fail(childPath);
+            failDestinationEntry(childPath);
         }
         if (S_ISDIR(child.st.st_mode)) {
             if (!exists || !S_ISDIR(dest.st_mode)) {
                 if (exists && unlinkat(to, name.c_str(), 0) < 0) {
-                    fail(childPath);
+                    failDestinationEntry(childPath);
                 }
                 if (mkdirat(to, name.c_str(), 0700) < 0) {
-                    fail(childPath);
+                    if (exists) {
+                        fail(childPath); // The old entry has already been removed.
+                    }
+                    failDestinationEntry(childPath);
                 }
             }
-            Fd childDest(openat(to, name.c_str(), directoryFlags), childPath);
+            Fd childDest = openDestinationChild(to, name, directoryFlags, childPath);
             copy(source.get(), childDest.get(), child, childPath, sync);
         } else if (S_ISREG(child.st.st_mode)) {
             const bool current = exists && S_ISREG(dest.st_mode) && dest.st_size == child.st.st_size
@@ -379,7 +417,7 @@ private:
                 if (!S_ISLNK(dest.st_mode)) {
                     return;
                 }
-                Fd existing(openat(to, name.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC), childPath);
+                Fd existing = openDestinationChild(to, name, O_PATH | O_NOFOLLOW | O_CLOEXEC, childPath);
                 const auto target = readSource([&] { return linkTarget(source.get(), childPath); });
                 if (linkTarget(existing.get(), childPath) == target) {
                     return;
@@ -448,14 +486,15 @@ private:
             return;
         }
         if (errno != EISDIR && errno != ENOTEMPTY) {
-            fail(path);
+            failDestinationEntry(path);
         }
         if (sync) {
             removeEntry(dest, name, path);
         } else if (unlinkat(dest, name.c_str(), AT_REMOVEDIR) < 0) {
-            fail(path); // A copy-only transfer preserves a nonempty directory.
+            failDestinationEntry(path); // A copy-only transfer preserves a nonempty directory.
         }
         if (renameat(staging, temp.c_str(), dest, name.c_str()) < 0) {
+            // The old directory has already been removed. Stop if replacement fails.
             fail(path);
         }
     }
@@ -468,7 +507,7 @@ private:
         Fd in = readSource([&] { return Fd(open(procFd(source).c_str(), O_RDONLY | O_CLOEXEC), path); });
         QTemporaryFile file(QString::fromLatin1(procFd(dest)) + "/.mx-user-XXXXXX");
         if (!file.open()) {
-            fail(path, file.error() == QFileDevice::PermissionsError ? EACCES : EIO);
+            failDestinationEntry(path, file.error() == QFileDevice::PermissionsError ? EACCES : EIO);
         }
         std::array<char, 128 * 1024> buffer;
         off_t remaining = st.st_size;
@@ -514,7 +553,7 @@ private:
         // name private until its ownership, mode and timestamp are complete.
         const Name tmp = ".mx-user-" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
         if (mkdirat(dest, tmp.c_str(), 0700) < 0) {
-            fail(path);
+            failDestinationEntry(path);
         }
         const auto removeDir = qScopeGuard([&] { unlinkat(dest, tmp.c_str(), AT_REMOVEDIR); });
         Fd stage(openat(dest, tmp.c_str(), directoryFlags), path);
