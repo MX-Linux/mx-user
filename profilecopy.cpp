@@ -183,19 +183,42 @@ std::vector<Name> names(int dir, const Name &path)
     }
 }
 
-struct Entry
-{
-    struct stat st {};
-    bool readable = true;
-    bool pruneUnlisted = true;
-    std::map<Name, Entry> children;
-};
-
 using Inode = std::pair<dev_t, ino_t>;
 Inode inode(const struct stat &st)
 {
     return {st.st_dev, st.st_ino};
 }
+
+struct FileAttributes
+{
+    mode_t mode;
+    uid_t uid;
+    gid_t gid;
+    timespec mtime;
+};
+
+FileAttributes attributes(const struct stat &st)
+{
+    return {st.st_mode, st.st_uid, st.st_gid, st.st_mtim};
+}
+
+struct Entry
+{
+    Inode id {};
+    dev_t rdev {};
+    FileAttributes attrs {};
+    bool readable = true;
+    bool pruneUnlisted = true;
+    using Children = std::map<Name, Entry>;
+    std::unique_ptr<Children> children; // allocated only for scanned directories
+
+    void remember(const struct stat &st)
+    {
+        id = inode(st);
+        rdev = st.st_rdev;
+        attrs = attributes(st);
+    }
+};
 
 Name procFd(int fd)
 {
@@ -225,25 +248,28 @@ public:
 
     void scan(int dir, Entry &entry, const Name &path)
     {
-        const auto id = inode(entry.st);
+        const auto id = entry.id;
         sourceDirs.insert(id);
         if (!scanning.insert(id).second) {
             fail("Repeated source directory " + path, ELOOP);
         }
         const auto leave = qScopeGuard([&] { scanning.erase(id); });
+        entry.children = std::make_unique<Entry::Children>();
         for (const Name &name : names(dir, path)) {
             const Name childPath = path + "/" + name;
-            Entry &child = entry.children[name];
+            Entry &child = (*entry.children)[name];
             try {
-                checkSourceLookup(fstatat(dir, name.c_str(), &child.st, AT_SYMLINK_NOFOLLOW), childPath);
-                if (S_ISDIR(child.st.st_mode)) {
+                struct stat st {};
+                checkSourceLookup(fstatat(dir, name.c_str(), &st, AT_SYMLINK_NOFOLLOW), childPath);
+                child.remember(st);
+                if (S_ISDIR(st.st_mode)) {
                     Fd childDir(checkSourceLookup(openat(dir, name.c_str(), directoryFlags), childPath, true), childPath);
                     readSource([&] {
                         verifyIdentity(info(childDir.get(), childPath), child, childPath);
                         scan(childDir.get(), child, childPath);
                     });
-                } else if (S_ISREG(child.st.st_mode)) {
-                    total += child.st.st_size;
+                } else if (S_ISREG(st.st_mode)) {
+                    total += st.st_size;
                 }
             } catch (const SourceError &error) {
                 child.readable = false;
@@ -255,7 +281,7 @@ public:
     void copy(int from, int to, Entry &entry, const Name &path, bool sync)
     {
         checkDestination(to, path);
-        for (auto &[name, child] : entry.children) {
+        for (auto &[name, child] : *entry.children) {
             const Name childPath = path + "/" + name;
             if (!child.readable) {
                 continue;
@@ -273,7 +299,7 @@ public:
                 warn(error.what());
             }
         }
-        setAttributes(to, entry.st, path);
+        setAttributes(to, entry.attrs, path);
     }
 
     ProfileCopyResult finish() const
@@ -296,17 +322,17 @@ public:
         checkDestination(dir, path);
         for (const auto &name : names(dir, path)) {
             const Name childPath = path + "/" + name;
-            const auto it = entry.children.find(name);
-            if (it == entry.children.end()) {
+            const auto it = entry.children->find(name);
+            if (it == entry.children->end()) {
                 if (entry.pruneUnlisted) {
                     removeEntry(dir, name, childPath);
                 }
-            } else if (it->second.readable && S_ISDIR(it->second.st.st_mode)) {
+            } else if (it->second.readable && it->second.children) {
                 Fd child(openat(dir, name.c_str(), directoryFlags), childPath);
                 prune(child.get(), it->second, childPath);
             }
         }
-        setAttributes(dir, entry.st, path);
+        setAttributes(dir, entry.attrs, path);
     }
 
 private:
@@ -357,7 +383,7 @@ private:
 
     static void verifyIdentity(const struct stat &current, const Entry &entry, const Name &path)
     {
-        if (inode(current) != inode(entry.st) || (current.st_mode & S_IFMT) != (entry.st.st_mode & S_IFMT)) {
+        if (inode(current) != entry.id || (current.st_mode & S_IFMT) != (entry.attrs.mode & S_IFMT)) {
             throw SourceError("Source changed during copy: " + path, Warning::SourceChanged);
         }
     }
@@ -372,22 +398,18 @@ private:
     void copyEntry(int from, int to, const Name &name, Entry &child, const Name &childPath, bool sync)
     {
         Fd source(checkSourceLookup(openat(from, name.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC), childPath), childPath);
-        readSource([&] {
-            const auto opened = info(source.get(), childPath);
-            if (S_ISREG(child.st.st_mode) && S_ISREG(opened.st_mode)) {
-                // An editor may save or atomically replace this file after the scan.
-                // Use the pinned regular file for both the quick check and the copy.
-                child.st = opened;
-            } else {
-                verifyIdentity(opened, child, childPath);
-            }
-        });
+        const auto opened = readSource([&] { return info(source.get(), childPath); });
+        // A regular file may have been atomically saved since the scan. Use the
+        // pinned file's current size, mtime and ctime through its entire copy.
+        if (!S_ISREG(child.attrs.mode) || !S_ISREG(opened.st_mode)) {
+            verifyIdentity(opened, child, childPath);
+        }
         struct stat dest {};
         const bool exists = fstatat(to, name.c_str(), &dest, AT_SYMLINK_NOFOLLOW) == 0;
         if (!exists && errno != ENOENT) {
             failDestinationEntry(childPath);
         }
-        if (S_ISDIR(child.st.st_mode)) {
+        if (S_ISDIR(child.attrs.mode)) {
             if (!exists || !S_ISDIR(dest.st_mode)) {
                 if (exists && unlinkat(to, name.c_str(), 0) < 0) {
                     failDestinationEntry(childPath);
@@ -401,18 +423,18 @@ private:
             }
             Fd childDest = openDestinationChild(to, name, directoryFlags, childPath);
             copy(source.get(), childDest.get(), child, childPath, sync);
-        } else if (S_ISREG(child.st.st_mode)) {
-            const bool current = exists && S_ISREG(dest.st_mode) && dest.st_size == child.st.st_size
-                && dest.st_mtim.tv_sec == child.st.st_mtim.tv_sec && dest.st_mtim.tv_nsec == child.st.st_mtim.tv_nsec;
-            if (current && sameAttributes(dest, child.st)) {
-                progress(child.st.st_size);
+        } else if (S_ISREG(child.attrs.mode)) {
+            const bool current = exists && S_ISREG(dest.st_mode) && dest.st_size == opened.st_size
+                && dest.st_mtim.tv_sec == opened.st_mtim.tv_sec && dest.st_mtim.tv_nsec == opened.st_mtim.tv_nsec;
+            if (current && sameAttributes(dest, attributes(opened))) {
+                progress(opened.st_size);
             } else {
-                copyFile(source.get(), to, name, child.st, childPath, sync);
+                copyFile(source.get(), to, name, opened, childPath, sync);
             }
         } else {
-            const bool sameSpecial = exists && (dest.st_mode & S_IFMT) == (child.st.st_mode & S_IFMT)
-                && dest.st_rdev == child.st.st_rdev && sameAttributes(dest, child.st)
-                && dest.st_mtim.tv_sec == child.st.st_mtim.tv_sec && dest.st_mtim.tv_nsec == child.st.st_mtim.tv_nsec;
+            const bool sameSpecial = exists && (dest.st_mode & S_IFMT) == (child.attrs.mode & S_IFMT)
+                && dest.st_rdev == child.rdev && sameAttributes(dest, child.attrs)
+                && dest.st_mtim.tv_sec == child.attrs.mtime.tv_sec && dest.st_mtim.tv_nsec == child.attrs.mtime.tv_nsec;
             if (sameSpecial) {
                 if (!S_ISLNK(dest.st_mode)) {
                     return;
@@ -423,36 +445,36 @@ private:
                     return;
                 }
             }
-            copySpecial(source.get(), to, name, child.st, childPath, sync);
+            copySpecial(source.get(), to, name, child, childPath, sync);
         }
     }
 
-    static mode_t profileMode(const struct stat &st)
+    static mode_t profileMode(mode_t mode)
     {
         // Profile data may come from a user-controlled filesystem. Never
         // install a set-user-ID or set-group-ID executable from its metadata.
-        return st.st_mode & (S_ISDIR(st.st_mode) ? 07777 : 01777);
+        return mode & (S_ISDIR(mode) ? 07777 : 01777);
     }
 
-    bool sameAttributes(const struct stat &dest, const struct stat &src) const
+    bool sameAttributes(const struct stat &dest, const FileAttributes &src) const
     {
-        return dest.st_uid == (owner ? owner->uid : src.st_uid) && dest.st_gid == (owner ? owner->gid : src.st_gid)
-            && (dest.st_mode & 07777) == profileMode(src);
+        return dest.st_uid == (owner ? owner->uid : src.uid) && dest.st_gid == (owner ? owner->gid : src.gid)
+            && (dest.st_mode & 07777) == profileMode(src.mode);
     }
 
-    void setAttributes(int fd, const struct stat &st, const Name &path)
+    void setAttributes(int fd, const FileAttributes &src, const Name &path)
     {
         const auto dest = info(fd, path);
-        const uid_t uid = owner ? owner->uid : st.st_uid;
-        const gid_t gid = owner ? owner->gid : st.st_gid;
+        const uid_t uid = owner ? owner->uid : src.uid;
+        const gid_t gid = owner ? owner->gid : src.gid;
         const bool chownNeeded = dest.st_uid != uid || dest.st_gid != gid;
         if (chownNeeded && fchown(fd, uid, gid) < 0) {
             metadataFailure(path);
         }
-        if ((chownNeeded || (dest.st_mode & 07777) != profileMode(st)) && fchmod(fd, profileMode(st)) < 0) {
+        if ((chownNeeded || (dest.st_mode & 07777) != profileMode(src.mode)) && fchmod(fd, profileMode(src.mode)) < 0) {
             metadataFailure(path);
         }
-        const timespec times[] {{0, UTIME_OMIT}, st.st_mtim};
+        const timespec times[] {{0, UTIME_OMIT}, src.mtime};
         if (futimens(fd, times) < 0) {
             metadataFailure(path);
         }
@@ -538,14 +560,14 @@ private:
             throw SourceError("Source changed during copy: " + path, Warning::SourceChanged);
         }
         const Name temp = QFile::encodeName(file.fileName().section('/', -1)).toStdString();
-        setAttributes(file.handle(), st, path);
+        setAttributes(file.handle(), attributes(st), path);
         install(dest, temp, dest, name, path, sync);
         file.setAutoRemove(false);
     }
 
-    void copySpecial(int source, int dest, const Name &name, const struct stat &st, const Name &path, bool sync)
+    void copySpecial(int source, int dest, const Name &name, const Entry &entry, const Name &path, bool sync)
     {
-        if (!(S_ISLNK(st.st_mode) || S_ISSOCK(st.st_mode) || S_ISFIFO(st.st_mode))) {
+        if (!(S_ISLNK(entry.attrs.mode) || S_ISSOCK(entry.attrs.mode) || S_ISFIFO(entry.attrs.mode))) {
             warn("Skipping device or unsupported special file " + path);
             return;
         }
@@ -563,20 +585,20 @@ private:
             metadataFailure("Cannot privately stage special file " + path, Warning::SkippedEntry);
             return;
         }
-        if (S_ISLNK(st.st_mode)) {
+        if (S_ISLNK(entry.attrs.mode)) {
             if (symlinkat(readSource([&] { return linkTarget(source, path); }).c_str(), stage.get(), "entry") < 0) {
                 metadataFailure(path, Warning::SkippedEntry);
                 return;
             }
-        } else if (mknodat(stage.get(), "entry", (st.st_mode & S_IFMT) | 0600, st.st_rdev) < 0) {
+        } else if (mknodat(stage.get(), "entry", (entry.attrs.mode & S_IFMT) | 0600, entry.rdev) < 0) {
             metadataFailure(path, Warning::SkippedEntry);
             return;
         }
         const auto removeTemp = qScopeGuard([&] { unlinkat(stage.get(), "entry", 0); });
-        const timespec times[] {{0, UTIME_OMIT}, st.st_mtim};
-        if (fchownat(stage.get(), "entry", owner ? owner->uid : st.st_uid, owner ? owner->gid : st.st_gid,
+        const timespec times[] {{0, UTIME_OMIT}, entry.attrs.mtime};
+        if (fchownat(stage.get(), "entry", owner ? owner->uid : entry.attrs.uid, owner ? owner->gid : entry.attrs.gid,
                      AT_SYMLINK_NOFOLLOW) < 0
-            || (!S_ISLNK(st.st_mode) && fchmodat(stage.get(), "entry", profileMode(st), 0) < 0)
+            || (!S_ISLNK(entry.attrs.mode) && fchmodat(stage.get(), "entry", profileMode(entry.attrs.mode), 0) < 0)
             || utimensat(stage.get(), "entry", times, AT_SYMLINK_NOFOLLOW) < 0) {
             metadataFailure(path);
         }
@@ -592,7 +614,7 @@ ProfileCopyResult copyProfile(const QString &source, const QString &destination,
         openRoot(from, source, false);
         Transfer transfer(owner);
         Entry tree;
-        tree.st = info(from.get(), source.toStdString());
+        tree.remember(info(from.get(), source.toStdString()));
         transfer.scan(from.get(), tree, source.toStdString());
         Fd to(open("/", directoryFlags), "/");
         openRoot(to, destination, true);
