@@ -974,12 +974,13 @@ int runConfinedRsync(const QString &source, const QString &destination, QStringL
 
 // A browsed destination has no login name attached to it. Check account homes
 // by location so aliases and accounts with a nonstandard home are covered.
-QString accountWithHome(const QString &canonicalPath)
+QString accountWithHome(const QStringList &canonicalPaths)
 {
     QString account;
     setpwent();
     while (const passwd *pw = getpwent()) {
-        if (QFileInfo(QString::fromLocal8Bit(pw->pw_dir)).canonicalFilePath() == canonicalPath) {
+        const QString home = QFileInfo(QString::fromLocal8Bit(pw->pw_dir)).canonicalFilePath();
+        if (!home.isEmpty() && canonicalPaths.contains(home)) {
             account = QString::fromLocal8Bit(pw->pw_name);
             break;
         }
@@ -1056,10 +1057,21 @@ QString accountWithHome(const QString &canonicalPath)
     // Older GUIs supply only paths. A request for a subdirectory remains a
     // folder copy even if that directory is a link to the entire home.
     const bool requestedHome = QDir::cleanPath(args.at(1)) == QStringLiteral("/home/") + args.at(0);
-    if (!requestedHome || scope == "--folder") {
-        const bool targetsHome = toAccount ? toSafe == targetHome : !accountWithHome(toSafe).isEmpty();
-        if (scope == "--home" || fromSafe == sourceHome || targetsHome) {
-            printError(QStringLiteral("A folder copy cannot use an entire account home. Nothing was copied."));
+    const bool folder = !requestedHome || scope == "--folder";
+    if (folder && (scope == "--home" || fromSafe == sourceHome || (toAccount && toSafe == targetHome))) {
+        printError(QStringLiteral("A folder copy cannot use an entire account home. Nothing was copied."));
+        return 1;
+    }
+    if (!toAccount) {
+        QStringList destinations {toSafe};
+        if (folder) {
+            // The GUI appends the folder name after the operator chooses a base.
+            destinations << QFileInfo(QFileInfo(args.at(2)).absolutePath()).canonicalFilePath();
+        }
+        const QString owner = accountWithHome(destinations);
+        if (!owner.isEmpty()) {
+            printError(QStringLiteral("This destination is the home of %1. Select the recipient by account name "
+                                      "or choose a separate backup folder. Nothing was copied.").arg(owner));
             return 1;
         }
     }
