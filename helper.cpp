@@ -970,9 +970,25 @@ int runConfinedRsync(const QString &source, const QString &destination, QStringL
     return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : 1;
 }
 
-[[nodiscard]] int opRsyncCopy(const QStringList &args)
+// A browsed destination has no login name attached to it. Check account homes
+// by location so aliases and accounts with a nonstandard home are covered.
+QString accountWithHome(const QString &canonicalPath)
 {
-    // <from-user> <from-dir under that home> <to-dir> <sync|copy> [<to-user>]
+    QString account;
+    setpwent();
+    while (const passwd *pw = getpwent()) {
+        if (QFileInfo(QString::fromLocal8Bit(pw->pw_dir)).canonicalFilePath() == canonicalPath) {
+            account = QString::fromLocal8Bit(pw->pw_name);
+            break;
+        }
+    }
+    endpwent();
+    return account;
+}
+
+[[nodiscard]] int opRsyncCopy(QStringList args)
+{
+    // <from-user> <from-dir under that home> <to-dir> <sync|copy> [<to-user>] [--folder|--home]
     //
     // With <to-user>, this is a copy into that account: <to-dir> must resolve
     // inside its home, and everything rsync writes is owned by that account. All
@@ -984,6 +1000,10 @@ int runConfinedRsync(const QString &source, const QString &destination, QStringL
     // is preserved.
     QString fromSafe;
     QString toSafe;
+    QString scope;
+    if (!args.isEmpty() && (args.last() == "--folder" || args.last() == "--home")) {
+        scope = args.takeLast();
+    }
     if ((args.size() != 4 && args.size() != 5) || !isUserName(args.at(0))
         || (args.size() == 5 && !isUserName(args.at(4)))) {
         printError(QStringLiteral(
@@ -992,7 +1012,10 @@ int runConfinedRsync(const QString &source, const QString &destination, QStringL
     }
     // Check the account homes first and stop at once: their message explains an
     // unsupported layout and must be the last line (the GUI shows only that).
-    if (canonicalHome(args.at(0)).isEmpty() || (args.size() == 5 && canonicalHome(args.at(4)).isEmpty())) {
+    const bool toAccount = args.size() == 5;
+    const QString sourceHome = canonicalHome(args.at(0));
+    const QString targetHome = toAccount ? canonicalHome(args.at(4)) : QString();
+    if (sourceHome.isEmpty() || (toAccount && targetHome.isEmpty())) {
         return 1;
     }
     if (!resolveWithinHome(args.at(0), args.at(1), &fromSafe)) {
@@ -1005,7 +1028,6 @@ int runConfinedRsync(const QString &source, const QString &destination, QStringL
         printError(QStringLiteral("rsync-copy: mode must be 'sync' or 'copy'"));
         return 1;
     }
-    const bool toAccount = args.size() == 5;
     uid_t toUid = 0;
     gid_t toGid = 0;
     if (toAccount) {
@@ -1028,6 +1050,16 @@ int runConfinedRsync(const QString &source, const QString &destination, QStringL
     } else if (!resolveCopyDestination(args.at(2), &toSafe)) {
         printError(QStringLiteral("rsync-copy: destination %1 is not allowed").arg(args.at(2)));
         return 1;
+    }
+    // Older GUIs supply only paths. A request for a subdirectory remains a
+    // folder copy even if that directory is a link to the entire home.
+    const bool requestedHome = QDir::cleanPath(args.at(1)) == QStringLiteral("/home/") + args.at(0);
+    if (!requestedHome || scope == "--folder") {
+        const bool targetsHome = toAccount ? toSafe == targetHome : !accountWithHome(toSafe).isEmpty();
+        if (scope == "--home" || fromSafe == sourceHome || targetsHome) {
+            printError(QStringLiteral("A folder copy cannot use an entire account home. Nothing was copied."));
+            return 1;
+        }
     }
     // A destination inside the source (or the reverse) would copy a tree into
     // itself, and in sync mode delete source files.

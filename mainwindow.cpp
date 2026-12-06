@@ -580,6 +580,7 @@ void MainWindow::applyDesktop()
     if (!job.toIsDir) {
         rsyncArgs << job.toUser;
     }
+    rsyncArgs << (job.entire ? "--home" : "--folder");
     syncDone(shell->runHelper(rsyncArgs), job);
     disconnect(conn);
     for (int tab = 0; tab < Tab::MAX; ++tab) {
