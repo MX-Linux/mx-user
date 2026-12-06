@@ -960,26 +960,32 @@ void MainWindow::applyRename()
     // GECOS/full-name field, renames the personal group, and rewrites "home/<old>"
     // references inside the (new) home directory.
     QString output;
-    bool success = shell->runHelper({"rename-user", old_name, new_name}, &output);
-    if (!success) {
+    const bool success = shell->runHelper({"rename-user", old_name, new_name}, &output);
+    const bool partial = !success && !shell->elevationError() && shell->exitStatus() == QProcess::NormalExit
+        && shell->exitCode() == RenamePartiallyCompleted;
+    if (!success && !partial) {
         if (!shell->elevationError()) {
-            QMessageBox::critical(this, windowTitle(),
-                                  output.isEmpty() ? tr("Failed to rename the user. Ask the user to log out before trying again.")
-                                               : output);
+            QMessageBox::critical(this, windowTitle(), output.isEmpty() ? tr("Failed to rename the user.") : output);
         }
         return;
     }
 
-    // Change autologin name (Xfce and KDE)
+    QStringList problems;
+    if (partial) {
+        problems << output;
+    }
     QString cleanupOutput;
-    if (shell->runHelper({"autologin-rename", old_name, new_name}, &cleanupOutput)) {
-        QMessageBox::information(this, windowTitle(), tr("The user was renamed."));
+    if (!shell->runHelper({"autologin-rename", old_name, new_name}, &cleanupOutput)) {
+        problems << tr("Automatic login could not be updated from %1 to %2.").arg(old_name, new_name);
+        if (!cleanupOutput.isEmpty()) {
+            problems << cleanupOutput;
+        }
+    }
+    const QString message = tr("The user was renamed.");
+    if (problems.isEmpty()) {
+        QMessageBox::information(this, windowTitle(), message);
     } else {
-        // The account is renamed either way; say what was left behind.
-        const QString msg = tr("The user was renamed, but automatic login could not be updated from %1 to %2 in the "
-                               "display manager configuration.")
-                                .arg(old_name, new_name);
-        QMessageBox::warning(this, windowTitle(), cleanupOutput.isEmpty() ? msg : msg + "\n\n" + cleanupOutput);
+        QMessageBox::warning(this, windowTitle(), message + "\n\n" + problems.join('\n'));
     }
     refresh();
 }

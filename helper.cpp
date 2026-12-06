@@ -926,10 +926,14 @@ int opRewriteHomePaths(const QStringList &args)
         QStringLiteral("usermod"),
         {"--login", newName, "--move-home", "--home", QStringLiteral("/home/%1").arg(newName), oldName});
     if (renameCode != 0) {
-        return renameCode; // critical failure; do not attempt the cosmetic follow-ups
+        return renameCode == RenamePartiallyCompleted ? 1 : renameCode;
     }
 
     // Update the GECOS/full-name field if it referenced the old name (whole word).
+    QStringList completed, failed;
+    const auto record = [&](int result, const QString &step) {
+        (result == 0 ? completed : failed) << step;
+    };
     gid_t primaryGid = 0;
     bool havePrimaryGid = false;
     if (const passwd *pw = getpwnam(newName.toLocal8Bit().constData())) {
@@ -941,21 +945,33 @@ int opRewriteHomePaths(const QStringList &args)
         QString updated = gecos;
         updated.replace(boundary, newName);
         if (updated != gecos) {
-            runTool(QStringLiteral("usermod"), {"-c", updated, newName});
+            record(runTool(QStringLiteral("usermod"), {"-c", updated, newName}), QStringLiteral("account description update"));
         }
+    } else {
+        failed << QStringLiteral("renamed account lookup for description and personal group");
     }
 
     // Rename the user's personal group if it shared the old name (best effort).
     // Only when it is this account's primary group: a namesake group that is not
     // (e.g. a project group, with the account's primary group being "users")
     // belongs to whoever uses it and keeps its name.
+    errno = 0;
     const group *gr = getgrnam(oldName.toLocal8Bit().constData());
-    if (havePrimaryGid && gr != nullptr && gr->gr_gid == primaryGid) {
-        runTool(QStringLiteral("groupmod"), {"--new-name", newName, oldName});
+    if (havePrimaryGid && gr && gr->gr_gid == primaryGid) {
+        record(runTool(QStringLiteral("groupmod"), {"--new-name", newName, oldName}), QStringLiteral("personal group rename"));
+    } else if (havePrimaryGid && !gr && errno && errno != ENOENT && errno != ESRCH) {
+        failed << QStringLiteral("personal group lookup");
     }
 
-    // Fix "home/<old>" references inside the (now relocated) home directory.
-    opRewriteHomePaths({newName, QStringLiteral("/home/%1").arg(newName), oldName, newName});
+    record(opRewriteHomePaths({newName, QStringLiteral("/home/%1").arg(newName), oldName, newName}),
+           QStringLiteral("configuration path update"));
+    if (!failed.isEmpty()) {
+        if (!completed.isEmpty()) {
+            printError(QStringLiteral("Completed the %1.").arg(completed.join(QStringLiteral(" and "))));
+        }
+        printError(QStringLiteral("Could not complete the %1.").arg(failed.join(QStringLiteral(" and "))));
+        return RenamePartiallyCompleted;
+    }
 
     return 0;
 }
