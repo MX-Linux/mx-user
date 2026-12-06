@@ -12,12 +12,8 @@ source=()
 sha256sums=()
 
 build() {
-    cd "${startdir}"
-
-    rm -rf build
-
-    cmake -G Ninja \
-        -B build \
+    cmake -S "${startdir}" -G Ninja \
+        -B "${srcdir}/build" \
         -DCMAKE_BUILD_TYPE=Release \
         -DHELPER_INSTALL_DIR=/usr/lib/mx-user \
         -DCMAKE_INSTALL_PREFIX=/usr \
@@ -26,22 +22,22 @@ build() {
         -DBUILD_FOR_ARCH=ON \
         -DPROJECT_VERSION_OVERRIDE="${pkgver}"
 
-    cmake --build build --parallel
+    cmake --build "${srcdir}/build" --parallel
 }
 
 package() {
     cd "${startdir}"
 
-    install -Dm755 build/mx-user "${pkgdir}/usr/bin/mx-user"
+    install -Dm755 "${srcdir}/build/mx-user" "${pkgdir}/usr/bin/mx-user"
 
     # No error suppression: a glob that matched nothing must fail the build
     # rather than ship a package without translations.
-    install -Dm644 -t "${pkgdir}/usr/share/mx-user/locale/" build/*.qm
+    install -Dm644 -t "${pkgdir}/usr/share/mx-user/locale/" "${srcdir}/build"/*.qm
 
     install -dm755 "${pkgdir}/usr/lib/mx-user"
-    install -Dm755 build/helper "${pkgdir}/usr/lib/mx-user/helper"
+    install -Dm755 "${srcdir}/build/helper" "${pkgdir}/usr/lib/mx-user/helper"
 
-    install -Dm644 build/org.mxlinux.pkexec.mx-user-helper.policy \
+    install -Dm644 "${srcdir}/build/org.mxlinux.pkexec.mx-user-helper.policy" \
         "${pkgdir}/usr/share/polkit-1/actions/org.mxlinux.pkexec.mx-user-helper.policy"
 
     install -Dm644 mx-user.desktop "${pkgdir}/usr/share/applications/mx-user.desktop"
