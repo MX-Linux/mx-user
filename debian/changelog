@@ -1,3 +1,25 @@
+mx-user (26.12) mx; urgency=medium
+
+  * Protect the logged-in account from deletion, renaming and desktop
+    overwrites. Honor the choice to keep or delete a user's home folder.
+  * Check desktop copy destinations for unsafe paths and overlaps. Continue
+    past individual file errors and warn when files change during copying or
+    a drive cannot preserve ownership or permissions.
+  * Ask users to log out before renaming a busy account, rename only its
+    private group and report incomplete steps. Limit path updates after a
+    copy or rename to relevant settings files.
+  * Apply only selected group changes, keep the primary group read-only and
+    block edits when membership is unknown. Verify sudo access for new users.
+  * Verify automatic login changes for the active login manager, honor LightDM
+    seat settings and warn if a renamed or deleted account is still configured.
+  * Clear pending resets when switching users. Warn that resetting Mozilla
+    settings deletes Firefox profiles without a backup.
+  * Use stronger randomness for suggested passphrases and keep the password
+    menu available without a word list.
+  * Install pkexec as a dependency and identify missing system tools.
+
+ -- Adrian <adrian@mxlinux.org>  Sun, 06 Dec 2026 11:42:07 -0500
+
 mx-user (26.11.1) mx; urgency=medium
 
   * Restoring a user's default group memberships no longer takes away their

@@ -9,7 +9,7 @@
     <message>
         <location filename="../cmd.cpp" line="143"/>
         <source>This operation requires administrator privileges. The change was not applied. Please try again and enter your password when prompted.</source>
-        <translation type="unfinished"/>
+        <translation>Αυτή η λειτουργία απαιτεί δικαιώματα διαχειριστή. Η αλλαγή δεν πραγματοποιήθηκε. Παρακαλώ δοκιμάστε ξανά και πληκτρολογήστε τον κωδικό πρόσβασης όταν σας ζητηθεί.</translation>
     </message>
 </context>
 <context>
@@ -624,54 +624,54 @@ Please choose another name before proceeding.</source>
     <message>
         <location filename="../mainwindow.cpp" line="309"/>
         <source>Add user to %1 group</source>
-        <translation type="unfinished"/>
+        <translation>Προσθήκη χρήστη στην ομάδα %1</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="392"/>
         <source>No default extra groups are configured on this system.</source>
-        <translation type="unfinished"/>
+        <translation>Σε αυτό το σύστημα δεν έχουν καθοριστεί πρόσθετες ομάδες.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="411"/>
         <source>Could not restore the user&apos;s group membership.</source>
-        <translation type="unfinished"/>
+        <translation>Δεν ήταν δυνατή η επαναφορά συμμετοχής του χρήστη σε ομάδες.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="420"/>
         <source>Could not reset the Mozilla settings.</source>
-        <translation type="unfinished"/>
+        <translation>Δεν ήταν δυνατή η επαναφορά των ρυθμίσεων Mozilla.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="432"/>
         <source>Autologin could not be disabled for the &apos;%1&apos; account.</source>
-        <translation type="unfinished"/>
+        <translation>Δεν ήταν δυνατή η απενεργοποίηση της αυτόματης σύνδεσης για τον λογαριασμό &apos;%1&apos;.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="455"/>
         <source>Autologin could not be enabled for the &apos;%1&apos; account.</source>
-        <translation type="unfinished"/>
+        <translation>Δεν ήταν δυνατή η ενεργοποίηση της αυτόματης σύνδεσης για τον λογαριασμό &apos;%1&apos;.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="475"/>
         <location filename="../mainwindow.cpp" line="1438"/>
         <source>You cannot copy to the source desktop or the desktop you are logged in to.</source>
-        <translation type="unfinished"/>
+        <translation>Δεν μπορείτε να αντιγράψετε στην επιφάνεια εργασίας που βρίσκεστε.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="571"/>
         <location filename="../mainwindow.cpp" line="657"/>
         <source>The password cannot be empty. Please enter a password before proceeding.</source>
-        <translation type="unfinished"/>
+        <translation>Δεν μπορεί να έχετε κενό κωδικό. Παρακαλώ εισάγετε κωδικό πριν συνεχίσετε.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="590"/>
         <source>No suitable user management tools found (adduser or useradd).</source>
-        <translation type="unfinished"/>
+        <translation>Δεν βρέθηκαν τα κατάλληλα εργαλεία διαχείρισης χρήστη (adduser ή useradd).</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="640"/>
         <source>The user %1 was created, but its password could not be set. Set a password for it or delete it on the Administration tab.</source>
-        <translation type="unfinished"/>
+        <translation>Δημιουργήθηκε ο χρήστης %1, αλλά δεν ορίστηκε κωδικός του. Ορίστε για αυτόν κωδικό ή διαγράψτε τον από την καρτέλα Διαχείριση.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="664"/>
@@ -686,7 +686,7 @@ Please choose another name before proceeding.</source>
     <message>
         <location filename="../mainwindow.cpp" line="678"/>
         <source>To delete this user, please log out and log back in using another user account.</source>
-        <translation type="unfinished"/>
+        <translation>Για να διαγράψετε αυτόν τον χρήστη, παρακαλώ αποσυνδεθείτε και συνδεθείτε ξανά χρησιμοποιώντας άλλο λογαριασμό χρήστη.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="683"/>
@@ -696,7 +696,7 @@ Please choose another name before proceeding.</source>
     <message>
         <location filename="../mainwindow.cpp" line="691"/>
         <source>No suitable user removal tools found (deluser or userdel).</source>
-        <translation type="unfinished"/>
+        <translation>Δεν βρέθηκαν τα κατάλληλα εργαλεία αφαίρεσης χρήστη (deluser ή userdel).</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="706"/>
@@ -730,7 +730,7 @@ Please choose another name before proceeding.</source>
     <message>
         <location filename="../mainwindow.cpp" line="742"/>
         <source>No suitable group creation tools found (addgroup or groupadd).</source>
-        <translation type="unfinished"/>
+        <translation>Δεν βρέθηκαν τα κατάλληλα εργαλεία δημιουργίας ομάδων (addgroup ή groupadd).</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="749"/>
@@ -755,7 +755,7 @@ Please choose another name before proceeding.</source>
     <message>
         <location filename="../mainwindow.cpp" line="776"/>
         <source>No suitable group removal tools found (delgroup or groupdel).</source>
-        <translation type="unfinished"/>
+        <translation>Δεν βρέθηκαν τα κατάλληλα εργαλεία αφαίρεσης ομάδων (delgroup ή groupdell).</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="785"/>

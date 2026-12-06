@@ -9,7 +9,7 @@
     <message>
         <location filename="../cmd.cpp" line="143"/>
         <source>This operation requires administrator privileges. The change was not applied. Please try again and enter your password when prompted.</source>
-        <translation type="unfinished"/>
+        <translation>Aquesta acció necessita privilegis d&apos;administrador. No s&apos;han aplicat els canvis. Si us plau, torneu a provar-ho i entreu la contrasenya quan se us demani.</translation>
     </message>
 </context>
 <context>
@@ -625,54 +625,54 @@ Si us plau, trieu-ne un altre abans de continuar.</translation>
     <message>
         <location filename="../mainwindow.cpp" line="309"/>
         <source>Add user to %1 group</source>
-        <translation type="unfinished"/>
+        <translation>Afegiu l&apos;usuari al grup &amp;1</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="392"/>
         <source>No default extra groups are configured on this system.</source>
-        <translation type="unfinished"/>
+        <translation>No hi ha grups extra per omissió configurats en aquest sistema.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="411"/>
         <source>Could not restore the user&apos;s group membership.</source>
-        <translation type="unfinished"/>
+        <translation>No he pogut restaurar l&apos;afiliació al grup de l&apos;usuari.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="420"/>
         <source>Could not reset the Mozilla settings.</source>
-        <translation type="unfinished"/>
+        <translation>No he pogut reinicialitzar els paràmetres de Mozilla.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="432"/>
         <source>Autologin could not be disabled for the &apos;%1&apos; account.</source>
-        <translation type="unfinished"/>
+        <translation>No puc desactivar l&apos;entrada automàtica per al compte %1.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="455"/>
         <source>Autologin could not be enabled for the &apos;%1&apos; account.</source>
-        <translation type="unfinished"/>
+        <translation>No puc activar l&apos;entrada automàtica per al compte %1.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="475"/>
         <location filename="../mainwindow.cpp" line="1438"/>
         <source>You cannot copy to the source desktop or the desktop you are logged in to.</source>
-        <translation type="unfinished"/>
+        <translation>No podeu copiar a l&apos;escriptori d¡origen o a l&apos;escriptori on esteu connectat.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="571"/>
         <location filename="../mainwindow.cpp" line="657"/>
         <source>The password cannot be empty. Please enter a password before proceeding.</source>
-        <translation type="unfinished"/>
+        <translation>La contrasenya no pot estar buida. Entreu una contrasenya abans de continuar.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="590"/>
         <source>No suitable user management tools found (adduser or useradd).</source>
-        <translation type="unfinished"/>
+        <translation>No trobo les eines adequades de gestió d&apos;usuaris (adduser o useradd).</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="640"/>
         <source>The user %1 was created, but its password could not be set. Set a password for it or delete it on the Administration tab.</source>
-        <translation type="unfinished"/>
+        <translation>S&apos;ha creat l&apos;usuari %1, però no es poc activar la contrasenya. Definiu la contrasenya o esborreu-lo amb la pestanya d&apos;Administrador.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="664"/>
@@ -687,7 +687,7 @@ Si us plau, trieu-ne un altre abans de continuar.</translation>
     <message>
         <location filename="../mainwindow.cpp" line="678"/>
         <source>To delete this user, please log out and log back in using another user account.</source>
-        <translation type="unfinished"/>
+        <translation>Per eliminar aquest usuari, desconnecteu-vos i torneu a connectar-vos usant un altre compte d&apos;usuari.</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="683"/>
@@ -697,7 +697,7 @@ Si us plau, trieu-ne un altre abans de continuar.</translation>
     <message>
         <location filename="../mainwindow.cpp" line="691"/>
         <source>No suitable user removal tools found (deluser or userdel).</source>
-        <translation type="unfinished"/>
+        <translation>No trobo eines d&apos;eliminació d&apos;usuaris adequades (deluser o userdel).</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="706"/>
@@ -731,7 +731,7 @@ Si us plau, trieu un altre nom abans de continuar.</translation>
     <message>
         <location filename="../mainwindow.cpp" line="742"/>
         <source>No suitable group creation tools found (addgroup or groupadd).</source>
-        <translation type="unfinished"/>
+        <translation>No trobo eines de creació de grups adequades (addgroup o groupadd).</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="749"/>
@@ -756,7 +756,7 @@ Si us plau, trieu un altre nom abans de continuar.</translation>
     <message>
         <location filename="../mainwindow.cpp" line="776"/>
         <source>No suitable group removal tools found (delgroup or groupdel).</source>
-        <translation type="unfinished"/>
+        <translation>No trobo eines d&apos;eliminació de grups adequades (delgroup o groupdel).</translation>
     </message>
     <message>
         <location filename="../mainwindow.cpp" line="785"/>
