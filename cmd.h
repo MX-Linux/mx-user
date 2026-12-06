@@ -21,6 +21,7 @@ public:
     [[nodiscard]] QString getOut(const QString &cmd, QuietMode quiet = QuietMode::No);
 
     [[nodiscard]] QString readAllOutput() const;
+    [[nodiscard]] QString toolErrorDetail() const;
 
     // True when the last (or any) helper call in the current operation failed
     // because privilege elevation was refused/unavailable. The caller should

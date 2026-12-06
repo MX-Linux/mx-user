@@ -25,6 +25,8 @@
 #include <QStringList>
 #include <optional>
 
+inline constexpr int HelperToolUnavailable = 125;
+
 inline const QString starting_home {qEnvironmentVariable("HOME")};
 
 // No result indicates a read error. A null QString means the key is absent;

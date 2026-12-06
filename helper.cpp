@@ -369,7 +369,7 @@ void printError(const QString &message)
     QProcess process;
     process.start(program, args, QIODevice::ReadWrite);
     if (!process.waitForStarted()) {
-        result.standardError = QString("Failed to start %1").arg(program).toUtf8();
+        result.standardError = QString("Failed to start %1: %2\n").arg(program, process.errorString()).toUtf8();
         result.exitCode = 127;
         return result;
     }
@@ -388,14 +388,19 @@ void printError(const QString &message)
     return result;
 }
 
-[[nodiscard]] int relayResult(const ProcessResult &result)
+[[nodiscard]] int relayErrorAndStatus(const ProcessResult &result)
 {
-    writeAndFlush(stdout, result.standardOutput);
     writeAndFlush(stderr, result.standardError);
     if (!result.started) {
         return result.exitCode;
     }
     return result.exitStatus == QProcess::NormalExit ? result.exitCode : 1;
+}
+
+[[nodiscard]] int relayResult(const ProcessResult &result)
+{
+    writeAndFlush(stdout, result.standardOutput);
+    return relayErrorAndStatus(result);
 }
 
 // Run an allow-listed tool with a fixed argument list and relay its output.
@@ -786,7 +791,11 @@ int opRewriteHomePaths(const QStringList &args)
     const QString find = resolveTool(QStringLiteral("find"));
     const QString grep = resolveTool(QStringLiteral("grep"));
     const QString sed = resolveTool(QStringLiteral("sed"));
-    if (pw == nullptr || pw->pw_uid == 0 || find.isEmpty() || grep.isEmpty() || sed.isEmpty()) {
+    if (find.isEmpty() || grep.isEmpty() || sed.isEmpty()) {
+        printError(QStringLiteral("rewrite-home-paths requires find, grep and sed."));
+        return 127;
+    }
+    if (pw == nullptr || pw->pw_uid == 0) {
         printError(QStringLiteral("rewrite-home-paths: cannot run as %1").arg(args.at(0)));
         return 1;
     }
@@ -813,13 +822,12 @@ int opRewriteHomePaths(const QStringList &args)
     const QString setpriv = resolveTool(QStringLiteral("setpriv"));
     if (xargs.isEmpty() || setpriv.isEmpty()) {
         printError(QStringLiteral("rewrite-home-paths: xargs or setpriv is not available"));
-        return 1;
+        return 127;
     }
     const ProcessResult listed = runProcess(find, QStringList {"-P", sourceDir} + configFiles + QStringList {"-printf", "%P\\0"});
     if (!listed.started || listed.exitStatus != QProcess::NormalExit || listed.exitCode != 0) {
-        writeAndFlush(stderr, listed.standardError);
         printError(QStringLiteral("rewrite-home-paths: could not list the copied files"));
-        return 1;
+        return relayErrorAndStatus(listed);
     }
     const QByteArray destPrefix = QFile::encodeName(dir) + '/';
     QByteArray candidates;
@@ -843,9 +851,8 @@ int opRewriteHomePaths(const QStringList &args)
     // not run, and the partial list is not trusted.
     if (!matches.started || matches.exitStatus != QProcess::NormalExit
         || (matches.exitCode != 0 && matches.exitCode != 123)) {
-        writeAndFlush(stderr, matches.standardError);
         printError(QStringLiteral("rewrite-home-paths: could not search the copied files"));
-        return 1;
+        return relayErrorAndStatus(matches);
     }
     if (matches.standardOutput.isEmpty()) {
         return 0;
@@ -1459,10 +1466,8 @@ QString accountWithHome(const QStringList &canonicalPaths)
 }
 } // namespace
 
-int main(int argc, char *argv[])
+static int dispatch(const QStringList &args)
 {
-    QCoreApplication app(argc, argv);
-    const QStringList args = app.arguments().mid(1);
     if (args.isEmpty()) {
         printError(QStringLiteral("Missing helper action"));
         return 1;
@@ -1531,4 +1536,15 @@ int main(int argc, char *argv[])
 
     printError(QString("Unsupported helper action: %1").arg(action));
     return 1;
+}
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    const int status = dispatch(app.arguments().mid(1));
+    // pkexec reserves 126 and 127 for failures before the helper was invoked.
+    if (status == 126 || status == 127) {
+        return HelperToolUnavailable;
+    }
+    return status == HelperToolUnavailable ? 1 : status;
 }

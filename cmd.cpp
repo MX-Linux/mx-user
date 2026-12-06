@@ -1,4 +1,5 @@
 #include "cmd.h"
+#include "common.h"
 
 #include <QApplication>
 #include <QDebug>
@@ -80,7 +81,8 @@ bool Cmd::helperProc(const QStringList &helperArgs, QString *output, const QByte
     }
 
     const bool result = proc(program, programArgs, output, input, quiet);
-    if (exitCode() == EXIT_CODE_PERMISSION_DENIED || exitCode() == EXIT_CODE_COMMAND_NOT_FOUND) {
+    if (getuid() != 0 && !result && exitStatus() == QProcess::NormalExit
+        && (exitCode() == EXIT_CODE_PERMISSION_DENIED || exitCode() == EXIT_CODE_COMMAND_NOT_FOUND)) {
         elevationFailed = true;
         handleElevationError();
         return false;
@@ -148,4 +150,13 @@ void Cmd::handleElevationError()
 QString Cmd::readAllOutput() const
 {
     return outBuffer.trimmed();
+}
+
+QString Cmd::toolErrorDetail() const
+{
+    if (exitStatus() != QProcess::NormalExit || exitCode() != HelperToolUnavailable) {
+        return {};
+    }
+    const QString detail = readAllOutput();
+    return "\n\n" + (detail.isEmpty() ? tr("A system command required by the helper could not run.") : detail);
 }

@@ -660,7 +660,7 @@ void MainWindow::applyAdd()
 
     if (!success) {
         if (!shell->elevationError()) {
-            QMessageBox::critical(this, windowTitle(), tr("Failed to add the user."));
+            QMessageBox::critical(this, windowTitle(), tr("Failed to add the user.") + shell->toolErrorDetail());
         }
         return;
     }
@@ -685,13 +685,13 @@ void MainWindow::applyAdd()
         if (!isAdmin) {
             QMessageBox::warning(this, windowTitle(),
                                  tr("The user was added, but its membership in the %1 group could not be verified.")
-                                     .arg(adminGroup));
+                                     .arg(adminGroup) + shell->toolErrorDetail());
         } else if (*isAdmin != wantAdmin) {
             QMessageBox::warning(this, windowTitle(),
-                                 wantAdmin ? tr("The user was added, but could not be added to the %1 group.")
+                                 (wantAdmin ? tr("The user was added, but could not be added to the %1 group.")
                                                  .arg(adminGroup)
                                            : tr("The user was added, but could not be removed from the %1 group.")
-                                                 .arg(adminGroup));
+                                                 .arg(adminGroup)) + shell->toolErrorDetail());
         } else {
             QMessageBox::information(this, windowTitle(), tr("The user was added ok."));
         }
@@ -701,6 +701,7 @@ void MainWindow::applyAdd()
         // account this call just created so the user can simply try again; if
         // that is not possible (e.g. elevation was refused), say what was left.
         // Its home is removed only if this call created it.
+        const QString passwordDetail = shell->toolErrorDetail();
         QStringList delUserArgs {"del-user", userNameArg};
         const passwd *pw = getpwnam(userNameArg.toLocal8Bit().constData());
         if (homeAbsent && pw && QString::fromLocal8Bit(pw->pw_dir) == expectedHome) {
@@ -709,12 +710,12 @@ void MainWindow::applyAdd()
         const bool removed
             = !shell->elevationError() && shell->runHelper(delUserArgs, nullptr, nullptr, QuietMode::Yes);
         if (removed) {
-            QMessageBox::critical(this, windowTitle(), tr("Failed to add the user."));
+            QMessageBox::critical(this, windowTitle(), tr("Failed to add the user.") + passwordDetail);
         } else {
             QMessageBox::critical(this, windowTitle(),
                                   tr("The user %1 was created, but its password could not be set. "
                                      "Set a password for it or delete it on the Administration tab.")
-                                      .arg(userNameArg));
+                                      .arg(userNameArg) + passwordDetail + (shell->elevationError() ? QString() : shell->toolErrorDetail()));
         }
         refresh();
     }
@@ -739,7 +740,7 @@ void MainWindow::applyChangePass()
         QMessageBox::information(this, windowTitle(), tr("Password successfully changed."));
         refresh();
     } else if (!shell->elevationError()) {
-        QMessageBox::critical(this, windowTitle(), tr("Failed to change password."));
+        QMessageBox::critical(this, windowTitle(), tr("Failed to change password.") + shell->toolErrorDetail());
     }
 }
 
@@ -795,7 +796,7 @@ void MainWindow::applyDelete()
                                      cleanupOutput.isEmpty() ? msg : msg + "\n\n" + cleanupOutput);
             }
         } else if (!shell->elevationError()) {
-            QMessageBox::critical(this, windowTitle(), tr("Failed to delete the user."));
+            QMessageBox::critical(this, windowTitle(), tr("Failed to delete the user.") + shell->toolErrorDetail());
         }
         refresh();
     }
@@ -838,7 +839,7 @@ void MainWindow::applyGroup()
         if (shell->runHelper({"add-group", groupNameEdit->text(), scope})) {
             QMessageBox::information(this, windowTitle(), tr("The system group was added ok."));
         } else if (!shell->elevationError()) {
-            QMessageBox::critical(this, windowTitle(), tr("Failed to add the system group."));
+            QMessageBox::critical(this, windowTitle(), tr("Failed to add the system group.") + shell->toolErrorDetail());
         }
     } else { // Deleting group if addBox disabled
         QStringList groups;
@@ -872,7 +873,7 @@ void MainWindow::applyGroup()
                 const auto &group = *it;
                 if (!shell->elevationError()) {
                     QMessageBox::critical(this, windowTitle(),
-                                          tr("Failed to delete the group.") + '\n' + tr("Group: %1").arg(group));
+                                          tr("Failed to delete the group.") + '\n' + tr("Group: %1").arg(group) + shell->toolErrorDetail());
                 }
                 refresh();
                 return;
