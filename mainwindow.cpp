@@ -724,6 +724,9 @@ void MainWindow::applyAdd()
 // Change user password
 void MainWindow::applyChangePass()
 {
+    if (comboChangePass->currentIndex() <= 0) {
+        return;
+    }
     if (!passChange->confirmed()) {
         QMessageBox::critical(this, windowTitle(), tr("Password entries do not match. Please try again."));
         return;
@@ -746,6 +749,9 @@ void MainWindow::applyChangePass()
 
 void MainWindow::applyDelete()
 {
+    if (comboDeleteUser->currentIndex() <= 0) {
+        return;
+    }
     const QString logname = currentLogname();
     if (logname.isEmpty()) {
         QMessageBox::critical(this, windowTitle(),
@@ -919,6 +925,9 @@ void MainWindow::applyMembership()
 
 void MainWindow::applyRename()
 {
+    if (comboRenameUser->currentIndex() <= 0) {
+        return;
+    }
     const QString old_name = comboRenameUser->currentText();
     const QString new_name = renameUserNameEdit->text();
 
@@ -1207,7 +1216,7 @@ void MainWindow::comboDeleteUser_activated(const QString & /*unused*/)
     changePasswordBox->setEnabled(false);
     renameUserBox->setEnabled(false);
     buttonApply->setEnabled(true);
-    if (comboDeleteUser->currentText() == tr("none")) {
+    if (comboDeleteUser->currentIndex() <= 0) {
         refresh();
     }
 }
@@ -1241,9 +1250,6 @@ void MainWindow::userComboMembership_activated(const QString & /*unused*/)
         QMessageBox::warning(this, windowTitle(),
                              tr("The group memberships of %1 could not be read, so they cannot be changed.")
                                  .arg(userComboMembership->currentText()));
-    }
-    if (userComboMembership->currentText() == tr("none")) {
-        refresh();
     }
 }
 
@@ -1595,14 +1601,14 @@ void MainWindow::comboChangePass_activated(const QString & /*unused*/)
     deleteUserBox->setEnabled(false);
     renameUserBox->setEnabled(false);
     buttonApply->setEnabled(true);
-    if (comboChangePass->currentText() == tr("none")) {
+    if (comboChangePass->currentIndex() <= 0) {
         refresh();
     }
 }
 
-void MainWindow::toUserComboBox_activated(const QString &arg1)
+void MainWindow::toUserComboBox_activated(const QString &)
 {
-    if (arg1 == tr("browse...")) {
+    if (toUserComboBox->currentIndex() >= 0 && toUserComboBox->currentIndex() == toUserComboBox->count() - 1) {
         QString dir = QFileDialog::getExistingDirectory(this, tr("Select folder to copy to"), "/",
                                                         QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
         if (!dir.isEmpty()) {
@@ -1671,7 +1677,7 @@ void MainWindow::comboRenameUser_activated(const QString & /*unused*/)
     changePasswordBox->setEnabled(false);
     deleteUserBox->setEnabled(false);
     buttonApply->setEnabled(true);
-    if (comboRenameUser->currentText() == tr("none")) {
+    if (comboRenameUser->currentIndex() <= 0) {
         refresh();
     }
 }
