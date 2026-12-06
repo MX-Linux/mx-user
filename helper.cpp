@@ -809,6 +809,45 @@ int opRewriteHomePaths(const QStringList &args)
     const QString oldName = args.at(0);
     const QString newName = args.at(1);
 
+    const passwd *account = getpwnam(oldName.toLocal8Bit().constData());
+    const QDir proc(QStringLiteral("/proc"));
+    if (!account || !proc.exists(QStringLiteral("self/status"))) {
+        printError(QStringLiteral("Could not check whether %1 is in use.").arg(oldName));
+        return 1;
+    }
+    const QByteArray uid = QByteArray::number(account->pw_uid);
+    // Check real, effective, saved and filesystem UIDs. usermod independently rechecks a busy
+    // account at the point of mutation if a process starts after this scan.
+    for (const QString &pid : proc.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        bool numeric = false;
+        pid.toUInt(&numeric);
+        if (!numeric) {
+            continue;
+        }
+        QFile status(proc.filePath(pid + "/status"));
+        if (!status.open(QIODevice::ReadOnly)) {
+            if (!QFileInfo::exists(status.fileName())) {
+                continue; // process exited
+            }
+            printError(QStringLiteral("Cannot check the owner of process %1.").arg(pid));
+            return 1;
+        }
+        for (const auto &line : status.readAll().split('\n')) {
+            if (line.startsWith("Uid:")) {
+                const auto ids = line.simplified().split(' ');
+                if (ids.contains(uid)) {
+                    printError(QStringLiteral("%1 has running processes. Ask the user to log out and stop any remaining user services before retrying.").arg(oldName));
+                    return 1;
+                }
+                break;
+            }
+        }
+        if (status.error() != QFileDevice::NoError && QFileInfo::exists(status.fileName())) {
+            printError(QStringLiteral("Cannot read the owner of process %1.").arg(pid));
+            return 1;
+        }
+    }
+
     const int renameCode = runTool(
         QStringLiteral("usermod"),
         {"--login", newName, "--move-home", "--home", QStringLiteral("/home/%1").arg(newName), oldName});

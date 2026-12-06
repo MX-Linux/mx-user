@@ -936,17 +936,16 @@ void MainWindow::applyRename()
         return;
     }
 
-    shell->runHelper({"kill-user", old_name}, nullptr, nullptr, QuietMode::Yes);
-
     // Rename the user. The helper relocates the home directory, updates the
     // GECOS/full-name field, renames the personal group, and rewrites "home/<old>"
     // references inside the (new) home directory.
-    bool success = shell->runHelper({"rename-user", old_name, new_name});
+    QString output;
+    bool success = shell->runHelper({"rename-user", old_name, new_name}, &output);
     if (!success) {
         if (!shell->elevationError()) {
             QMessageBox::critical(this, windowTitle(),
-                                  tr("Failed to rename the user. Please make sure that the user is not logged in, you "
-                                     "might need to restart"));
+                                  output.isEmpty() ? tr("Failed to rename the user. Ask the user to log out before trying again.")
+                                               : output);
         }
         return;
     }
