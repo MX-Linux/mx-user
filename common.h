@@ -21,9 +21,22 @@
  **********************************************************************/
 #pragma once
 
-#include <QString>
+#include <QHash>
+#include <QStringList>
+#include <optional>
 
 inline const QString starting_home {qEnvironmentVariable("HOME")};
 
 [[nodiscard]] QString currentLogname();
 [[nodiscard]] QString canonicalAccountHome(const QString &name);
+
+// LightDM merges keys within each seat section before applying matching seat
+// sections in their original order, with Seat:* as the initial default.
+struct LightdmAutologin
+{
+    QStringList sections;
+    QHash<QString, QString> users;
+    [[nodiscard]] QString autologinSectionForSeat(const QString &seat) const;
+    [[nodiscard]] QString userForSeat(const QString &seat) const;
+};
+[[nodiscard]] std::optional<LightdmAutologin> readLightdmAutologin();

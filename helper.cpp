@@ -1033,60 +1033,6 @@ QString accountWithHome(const QStringList &canonicalPaths)
     return static_cast<int>(copyProfile(fromSafe, toSafe, sync, owner));
 }
 
-// In every section of the INI-style file `path` whose header is one of
-// `sections`, replace each uncommented "key=<value>" line with an empty
-// "key=", leaving all other lines untouched. Sections are tracked at their
-// actual header lines, so comments mentioning a section and adjacent matching
-// sections are handled. The file is rewritten atomically, and only if changed.
-[[nodiscard]] bool clearIniValue(const QString &path, const QStringList &sections, const QString &key,
-                                 const QString &value)
-{
-    QFile in(path);
-    if (!in.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        printError(QStringLiteral("Cannot read %1").arg(path));
-        return false;
-    }
-    const QByteArray contents = in.readAll();
-    if (in.error() != QFileDevice::NoError) {
-        printError(QStringLiteral("Cannot read %1").arg(path)); // never rewrite from a partial read
-        return false;
-    }
-    in.close();
-    QStringList lines = QString::fromUtf8(contents).split('\n');
-    if (!lines.isEmpty() && lines.constLast().isEmpty()) {
-        lines.removeLast(); // trailing newline; re-added on write
-    }
-
-    bool inSection = false;
-    bool changed = false;
-    for (QString &line : lines) {
-        const QString t = line.trimmed();
-        if (t.startsWith('[')) {
-            inSection = sections.contains(t);
-            continue;
-        }
-        if (!inSection || t.startsWith('#') || t.startsWith(';')) {
-            continue;
-        }
-        const qsizetype eq = t.indexOf('=');
-        if (eq > 0 && t.left(eq).trimmed() == key && t.mid(eq + 1).trimmed() == value) {
-            line = key + '=';
-            changed = true;
-        }
-    }
-    if (!changed) {
-        return true;
-    }
-
-    QSaveFile out(path);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Text)
-        || out.write((lines.join('\n') + '\n').toUtf8()) < 0 || !out.commit()) {
-        printError(QStringLiteral("Cannot write %1").arg(path));
-        return false;
-    }
-    return true;
-}
-
 // Set `values` (key, value pairs) in every section of the INI-style file `path`
 // whose header is one of `sections`, preserving all other lines and comments.
 // Within a matching section, the first uncommented "key=" line is rewritten and
@@ -1210,15 +1156,56 @@ QString accountWithHome(const QStringList &canonicalPaths)
     return false;
 }
 
+[[nodiscard]] bool setLightdmUser(const QString &section, const QString &user)
+{
+    QStringList headers {'[' + section + ']'};
+    if (section == "Seat:*") {
+        headers << QStringLiteral("[SeatDefaults]");
+    }
+    return setIniValues(LightdmConf, headers, {{QStringLiteral("autologin-user"), user}});
+}
+
+// Override only effective seat-section entries assigned to this account. This
+// also covers vendor drop-ins and obsolete SeatDefaults without changing them.
+[[nodiscard]] bool replaceLightdmUser(const QString &before, const QString &after)
+{
+    const auto config = readLightdmAutologin();
+    if (!config) {
+        printError(QStringLiteral("Cannot read the LightDM configuration."));
+        return false;
+    }
+    const auto sections = config->users.keys(before);
+    if (sections.isEmpty()) {
+        return true;
+    }
+    if (!ensureConfigFile(LightdmConf)) {
+        return false;
+    }
+    for (const QString &section : sections) {
+        if (!setLightdmUser(section, after)) {
+            return false;
+        }
+    }
+    const auto updated = readLightdmAutologin();
+    for (const QString &section : sections) {
+        if (!updated || !updated->users.contains(section) || updated->users.value(section) != after) {
+            printError(QStringLiteral("Could not verify the LightDM autologin override for [%1].").arg(section));
+            return false;
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] int opAutologinEnable(const QStringList &args)
 {
     // <user> <kde-session> <default-session> <lightdm|sddm|plasmalogin>
     static const QStringList managers {QStringLiteral("lightdm"), QStringLiteral("sddm"),
                                        QStringLiteral("plasmalogin")};
-    if (args.size() != 4 || !isUserName(args.at(0)) || !isSessionToken(args.at(1)) || !isSessionToken(args.at(2))
-        || !managers.contains(args.at(3))) {
+    if ((args.size() != 4 && args.size() != 5) || !isUserName(args.at(0)) || !isSessionToken(args.at(1))
+        || !isSessionToken(args.at(2)) || !managers.contains(args.at(3))
+        || (args.size() == 5 && (args.at(3) != "lightdm" || !matchesPattern(args.at(4), QStringLiteral("[A-Za-z0-9_-]+"))))) {
         printError(QStringLiteral(
-            "autologin-enable requires <user> <kde-session> <default-session> <lightdm|sddm|plasmalogin>"));
+            "autologin-enable requires <user> <kde-session> <default-session> <lightdm|sddm|plasmalogin> [LightDM seat]"));
         return 1;
     }
     const QString user = args.at(0);
@@ -1230,13 +1217,34 @@ QString accountWithHome(const QStringList &canonicalPaths)
     // editing a leftover config of another one would report success while the
     // active one still asks for a password. Its config is created if missing.
     if (manager == QLatin1String("lightdm")) {
-        if (!ensureConfigFile(LightdmConf)) {
+        const QString seat = args.value(4, QStringLiteral("seat0"));
+        auto config = readLightdmAutologin();
+        if (!config) {
+            printError(QStringLiteral("Cannot read the LightDM configuration."));
             return 1;
         }
-        return setIniValues(LightdmConf, {QStringLiteral("[Seat:*]"), QStringLiteral("[SeatDefaults]")},
-                            {{QStringLiteral("autologin-user"), user}})
-            ? 0
-            : 1;
+        // Keep the shared default unless a seat-specific autologin assignment applies.
+        const QString section = config->autologinSectionForSeat(seat) == "Seat:*" ? QStringLiteral("Seat:*")
+                                                                                : QStringLiteral("Seat:") + seat;
+        // LightDM applies matching globs in their original section order. If a
+        // later shared rule would win, leave other seats' settings alone.
+        if (!config->sections.contains(section)) {
+            config->sections << section;
+        }
+        config->users.insert(section, user);
+        if (config->userForSeat(seat) != user) {
+            printError(QStringLiteral("A later LightDM seat rule overrides automatic login for %1.").arg(seat));
+            return 1;
+        }
+        if (!ensureConfigFile(LightdmConf) || !setLightdmUser(section, user)) {
+            return 1;
+        }
+        const auto verified = readLightdmAutologin();
+        if (!verified || verified->userForSeat(seat) != user) {
+            printError(QStringLiteral("Could not verify LightDM automatic login for %1.").arg(seat));
+            return 1;
+        }
+        return 0;
     }
     if (manager == QLatin1String("sddm")) {
         // Without kde_settings.conf or sddm.conf, use sddm.conf: SDDM reads it
@@ -1274,12 +1282,7 @@ QString accountWithHome(const QStringList &canonicalPaths)
 [[nodiscard]] int clearAutologinFor(const QString &user)
 {
     int failed = 0;
-    // Set an explicit empty value rather than deleting the line: lightdm.conf is
-    // read after the lightdm.conf.d drop-ins, so a deleted key would let an
-    // autologin-user set in a drop-in take effect again.
-    if (QFileInfo::exists(LightdmConf)
-        && !clearIniValue(LightdmConf, {QStringLiteral("[Seat:*]"), QStringLiteral("[SeatDefaults]")},
-                          QStringLiteral("autologin-user"), user)) {
+    if (!replaceLightdmUser(user, QString())) {
         failed = 1;
     }
     // Clear the user in every local SDDM file, since any of them may be the one
@@ -1326,12 +1329,8 @@ QString accountWithHome(const QStringList &canonicalPaths)
     const QString oldName = args.at(0);
     const QString newName = args.at(1);
     int failed = 0;
-    if (QFileInfo::exists(LightdmConf)) {
-        failed |= runTool(QStringLiteral("sed"),
-                {"-i", "-E",
-                 QString(R"(s/^([#[:space:]]*autologin-user=)%1([[:space:]]*)$/\1%2\2/)")
-                     .arg(sedLiteral(oldName), newName),
-                 LightdmConf});
+    if (!replaceLightdmUser(oldName, newName)) {
+        failed = 1;
     }
     for (const QString &sddm : sddmConfFiles(true)) {
         failed |= runTool(QStringLiteral("sed"),

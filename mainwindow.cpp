@@ -485,7 +485,11 @@ void MainWindow::applyOptions()
             }
             defaultSession = QStringLiteral("plasma.desktop");
         }
-        if (shell->runHelper({"autologin-enable", user, kdeSession, defaultSession, manager}, &output)) {
+        QStringList action {"autologin-enable", user, kdeSession, defaultSession, manager};
+        if (displayManager == DisplayManager::Lightdm) {
+            action << qEnvironmentVariable("XDG_SEAT", "seat0");
+        }
+        if (shell->runHelper(action, &output)) {
             autologinLoaded = true;
             QMessageBox::information(this, tr("Autologin options"),
                                      (tr("Autologin has been enabled for the '%1' account.").arg(user)));
@@ -1127,16 +1131,14 @@ void MainWindow::userComboBox_activated(const QString & /*unused*/)
     bool autologin = false;
     switch (displayManager) {
     case DisplayManager::Lightdm: {
-        QFile lightdmConf(QStringLiteral("/etc/lightdm/lightdm.conf"));
-        if (lightdmConf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            const QString needle = QStringLiteral("autologin-user=%1").arg(user);
-            while (!lightdmConf.atEnd()) {
-                if (QString::fromUtf8(lightdmConf.readLine()).trimmed() == needle) {
-                    autologin = true;
-                    break;
-                }
-            }
+        const auto config = readLightdmAutologin();
+        groupBox->setEnabled(config.has_value());
+        if (!config) {
+            groupBox->setToolTip(tr("Cannot read the LightDM configuration."));
+            return;
         }
+        groupBox->setToolTip(QString());
+        autologin = config->userForSeat(qEnvironmentVariable("XDG_SEAT", "seat0")) == user;
         break;
     }
     case DisplayManager::Sddm: {
