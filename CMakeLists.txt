@@ -161,9 +161,6 @@ add_executable(helper
     helper.cpp
 )
 
-# Find additional libraries
-find_library(CRYPT_LIB crypt REQUIRED)
-
 option(ENABLE_ZXCVBN "Use libzxcvbn for password strength checking" ON)
 if(ENABLE_ZXCVBN)
     find_library(ZXCVBN_LIB zxcvbn)
@@ -180,7 +177,6 @@ target_link_libraries(mx-user
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
-    ${CRYPT_LIB}
 )
 
 target_link_libraries(helper
