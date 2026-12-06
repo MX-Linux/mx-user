@@ -30,13 +30,29 @@ using Name = std::string;
     throw std::system_error(error, std::generic_category(), path);
 }
 
+enum class Warning { Metadata, SourceChanged, SkippedEntry };
+
 // A live profile can change or contain an unreadable mount. A failed source
 // read skips that entry, while destination I/O errors stop the transfer.
 class SourceError : public std::runtime_error
 {
 public:
-    using std::runtime_error::runtime_error;
+    explicit SourceError(const Name &message, Warning kind = Warning::SkippedEntry)
+        : std::runtime_error(message), kind(kind) {}
+    Warning kind;
 };
+
+// Only a lookup of a listed child name can establish that it vanished or
+// changed type. Errors reading an already-open handle remain read failures.
+int checkSourceLookup(int result, const Name &path)
+{
+    if (result < 0) {
+        const int error = errno;
+        const auto kind = error == ENOENT || error == ENOTDIR ? Warning::SourceChanged : Warning::SkippedEntry;
+        throw SourceError(std::system_error(error, std::generic_category(), path).what(), kind);
+    }
+    return result;
+}
 
 template<typename F>
 auto readSource(F read)
@@ -192,19 +208,19 @@ public:
             const Name childPath = path + "/" + name;
             Entry &child = entry.children[name];
             try {
-                if (fstatat(dir, name.c_str(), &child.st, AT_SYMLINK_NOFOLLOW) < 0) {
-                    fail(childPath);
-                }
+                checkSourceLookup(fstatat(dir, name.c_str(), &child.st, AT_SYMLINK_NOFOLLOW), childPath);
                 if (S_ISDIR(child.st.st_mode)) {
-                    Fd childDir(openat(dir, name.c_str(), directoryFlags), childPath);
-                    verifyIdentity(info(childDir.get(), childPath), child, childPath);
-                    scan(childDir.get(), child, childPath);
+                    Fd childDir(checkSourceLookup(openat(dir, name.c_str(), directoryFlags), childPath), childPath);
+                    readSource([&] {
+                        verifyIdentity(info(childDir.get(), childPath), child, childPath);
+                        scan(childDir.get(), child, childPath);
+                    });
                 } else if (S_ISREG(child.st.st_mode)) {
                     total += child.st.st_size;
                 }
-            } catch (const std::system_error &error) {
+            } catch (const SourceError &error) {
                 child.readable = false;
-                warn(error.what());
+                warn(error.what(), error.kind);
             }
         }
     }
@@ -221,17 +237,23 @@ public:
                 copyEntry(from, to, name, child, childPath, sync);
             } catch (const SourceError &error) {
                 child.readable = false;
-                warn(error.what());
+                warn(error.what(), error.kind);
             }
         }
         setAttributes(to, entry.st, path);
     }
 
-    bool allEntriesCopied() const { return !skippedEntry; }
-    bool hasWarnings() const { return warnings != 0; }
-    void printSummary() const
+    ProfileCopyResult finish() const
     {
+        if (warnings == 0) {
+            std::puts("100%");
+            return ProfileCopyResult::Complete;
+        }
         std::fprintf(stderr, "%zu transfer warning(s). %s\n", warnings, lastWarning.c_str());
+        if (mostSevere == Warning::SkippedEntry) {
+            return ProfileCopyResult::Failed;
+        }
+        return mostSevere == Warning::SourceChanged ? ProfileCopyResult::SourceChanged : ProfileCopyResult::MetadataWarning;
     }
 
     // A listed name protects its destination even when the file could not be
@@ -257,16 +279,17 @@ private:
     std::set<Inode> sourceDirs;
     std::set<Inode> scanning;
     std::set<Inode> removing;
-    enum class Warning { SkippedEntry, Metadata };
-    bool skippedEntry = false;
+    Warning mostSevere = Warning::Metadata;
     size_t warnings = 0;
     Name lastWarning;
 
     void warn(const Name &message, Warning kind = Warning::SkippedEntry)
     {
-        skippedEntry |= kind == Warning::SkippedEntry;
         ++warnings;
-        lastWarning = message;
+        if (kind >= mostSevere) {
+            mostSevere = kind;
+            lastWarning = message;
+        }
         std::fprintf(stderr, "%s\n", message.c_str());
     }
 
@@ -300,7 +323,7 @@ private:
     static void verifyIdentity(const struct stat &current, const Entry &entry, const Name &path)
     {
         if (inode(current) != inode(entry.st) || (current.st_mode & S_IFMT) != (entry.st.st_mode & S_IFMT)) {
-            fail("Source changed during copy: " + path, ESTALE);
+            throw SourceError("Source changed during copy: " + path, Warning::SourceChanged);
         }
     }
 
@@ -313,9 +336,7 @@ private:
 
     void copyEntry(int from, int to, const Name &name, Entry &child, const Name &childPath, bool sync)
     {
-        Fd source = readSource([&] {
-            return Fd(openat(from, name.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC), childPath);
-        });
+        Fd source(checkSourceLookup(openat(from, name.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC), childPath), childPath);
         readSource([&] {
             const auto opened = info(source.get(), childPath);
             if (S_ISREG(child.st.st_mode) && S_ISREG(opened.st_mode)) {
@@ -460,7 +481,7 @@ private:
                 throw SourceError(std::system_error(errno, std::generic_category(), path).what());
             }
             if (n == 0) {
-                throw SourceError("Source changed during copy: " + path);
+                throw SourceError("Source changed during copy: " + path, Warning::SourceChanged);
             }
             if (file.write(buffer.data(), n) != n) {
                 fail(path, EIO);
@@ -475,7 +496,7 @@ private:
         if (after.st_size != st.st_size || after.st_mtim.tv_sec != st.st_mtim.tv_sec
             || after.st_mtim.tv_nsec != st.st_mtim.tv_nsec || after.st_ctim.tv_sec != st.st_ctim.tv_sec
             || after.st_ctim.tv_nsec != st.st_ctim.tv_nsec) {
-            throw SourceError("Source changed during copy: " + path);
+            throw SourceError("Source changed during copy: " + path, Warning::SourceChanged);
         }
         const Name temp = QFile::encodeName(file.fileName().section('/', -1)).toStdString();
         setAttributes(file.handle(), st, path);
@@ -540,12 +561,7 @@ ProfileCopyResult copyProfile(const QString &source, const QString &destination,
         if (sync) {
             transfer.prune(to.get(), tree, destination.toStdString());
         }
-        if (transfer.hasWarnings()) {
-            transfer.printSummary();
-            return transfer.allEntriesCopied() ? ProfileCopyResult::MetadataWarning : ProfileCopyResult::Failed;
-        }
-        std::puts("100%");
-        return ProfileCopyResult::Complete;
+        return transfer.finish();
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
         return ProfileCopyResult::Failed;

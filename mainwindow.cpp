@@ -1004,9 +1004,14 @@ void MainWindow::syncDone(bool success, const CopyJob &job)
 {
     // Captured before any follow-up helper call replaces the output buffer.
     const QString failureOutput = success ? QString() : shell->readAllOutput();
+    const bool reportCopyProblem = !success && !shell->elevationError();
+    const bool helperReturned = reportCopyProblem && shell->exitStatus() == QProcess::NormalExit;
+    const bool sourceChanged = helperReturned && shell->exitCode() == static_cast<int>(ProfileCopyResult::SourceChanged);
+    const bool metadataWarning = helperReturned && job.toIsDir
+        && shell->exitCode() == static_cast<int>(ProfileCopyResult::MetadataWarning);
     // A browsed directory is not a managed home: there is nothing to fix up.
     // Ownership of a copy into an account was already set during the transfer.
-    if (success && !job.toIsDir) {
+    if ((success || sourceChanged) && !job.toIsDir) {
         // Fix "home/<from>" references for entire-home or .mozilla copies, only in
         // the files that came from the source.
         if (job.rewritePaths) {
@@ -1028,9 +1033,9 @@ void MainWindow::syncDone(bool success, const CopyJob &job)
             shell->runHelper({"clean-openoffice-locks", job.toUser, job.toDir}, nullptr, nullptr, QuietMode::Yes);
         }
     }
-    const bool metadataWarning = !success && job.toIsDir && shell->exitStatus() == QProcess::NormalExit
-        && shell->exitCode() == static_cast<int>(ProfileCopyResult::MetadataWarning);
-    if (metadataWarning) {
+    if (sourceChanged) {
+        syncStatusEdit->setText(job.sync ? tr("Synchronization completed with warnings.") : tr("Copy completed with warnings."));
+    } else if (metadataWarning) {
         syncStatusEdit->setText(job.sync ? tr("Synchronization completed with metadata warnings.")
                                          : tr("Copy completed with metadata warnings."));
     } else if (success) {
@@ -1040,12 +1045,13 @@ void MainWindow::syncDone(bool success, const CopyJob &job)
     }
     syncProgressBar->setValue(syncProgressBar->maximum());
     setCursor(QCursor(Qt::ArrowCursor));
-    if (!success && !shell->elevationError()) {
+    if (reportCopyProblem) {
         // Show why the helper refused or the transfer failed: the last line of its
         // output (earlier lines are progress updates).
         const QStringList lines = failureOutput.split(QRegularExpression("[\\r\\n]+"), Qt::SkipEmptyParts);
-        if (metadataWarning) {
-            QString msg = tr("The files were transferred, but some ownership, permissions or timestamps could not be preserved.");
+        if (sourceChanged || metadataWarning) {
+            QString msg = sourceChanged ? tr("Some source entries changed or disappeared and were skipped.")
+                                        : tr("The files were transferred, but some ownership, permissions or timestamps could not be preserved.");
             if (!lines.isEmpty()) {
                 msg += "\n\n" + lines.constLast().trimmed();
             }
