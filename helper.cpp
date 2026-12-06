@@ -31,11 +31,19 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QStringList>
 #include <QTemporaryFile>
 
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <linux/openat2.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <grp.h>
 #include <pwd.h>
 
@@ -339,6 +347,7 @@ void printError(const QString &message)
 {
     static const QHash<QString, QStringList> commands {
         {"addgroup", {"/usr/sbin/addgroup", "/sbin/addgroup", "/usr/bin/addgroup"}},
+        {"bwrap", {"/usr/bin/bwrap"}},
         {"adduser", {"/usr/sbin/adduser", "/sbin/adduser", "/usr/bin/adduser"}},
         {"delgroup", {"/usr/sbin/delgroup", "/sbin/delgroup", "/usr/bin/delgroup"}},
         {"deluser", {"/usr/sbin/deluser", "/sbin/deluser", "/usr/bin/deluser"}},
@@ -429,28 +438,6 @@ int runTool(const QString &key, const QStringList &args, const QByteArray &input
         return 127;
     }
     return relayResult(runProcess(program, args, input));
-}
-
-// Run an allow-listed tool whose stdout/stderr go straight to the helper's own,
-// so the caller sees output while the tool runs (e.g. rsync progress) instead of
-// all at once when it exits. Use runTool() when output must be captured first.
-int runToolStreaming(const QString &key, const QStringList &args)
-{
-    const QString program = resolveTool(key);
-    if (program.isEmpty()) {
-        printError(QString("Command is not available: %1").arg(key));
-        return 127;
-    }
-    QProcess process;
-    process.setProcessChannelMode(QProcess::ForwardedChannels);
-    process.start(program, args);
-    if (!process.waitForStarted()) {
-        printError(QString("Failed to start %1").arg(program));
-        return 127;
-    }
-    process.closeWriteChannel();
-    process.waitForFinished(-1);
-    return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : 1;
 }
 
 // --------------------------------------------------------------------------
@@ -863,6 +850,126 @@ int opRewriteHomePaths(const QStringList &args)
                    {safe + "/.openoffice.org", "-type", "f", "-name", ".lock", "-delete"});
 }
 
+// The strings passed here are already canonical and policy-checked. Open the
+// complete path in one lookup which refuses symlinks in every component.
+int openCopyDirectory(const QString &path)
+{
+    struct open_how how {};
+    how.flags = O_DIRECTORY | O_PATH | O_CLOEXEC;
+    how.resolve = RESOLVE_NO_SYMLINKS;
+    return static_cast<int>(syscall(SYS_openat2, AT_FDCWD, QFile::encodeName(path).constData(), &how, sizeof(how)));
+}
+
+int openCopyDestination(const QString &path)
+{
+    const int existing = openCopyDirectory(path);
+    if (existing >= 0 || errno != ENOENT) {
+        return existing;
+    }
+    const QFileInfo target(path);
+    const int parent = openCopyDirectory(target.path());
+    if (parent < 0) {
+        return -1;
+    }
+    const auto closeParent = qScopeGuard([parent] { close(parent); });
+    const QByteArray name = QFile::encodeName(target.fileName());
+    if (mkdirat(parent, name.constData(), 0700) != 0 && errno != EEXIST) {
+        return -1;
+    }
+    return openat(parent, name.constData(), O_DIRECTORY | O_NOFOLLOW | O_PATH | O_CLOEXEC);
+}
+
+// Make only rsync and its public runtime libraries visible alongside the two
+// transfer roots. Trace the installed system binary with a clean environment
+// so the mounts follow distribution and architecture-specific library paths.
+bool appendRsyncRuntime(const QString &rsync, QStringList &mounts)
+{
+    QProcess loader;
+    QProcessEnvironment environment;
+    environment.insert("LC_ALL", "C");
+    environment.insert("LD_TRACE_LOADED_OBJECTS", "1");
+    loader.setProcessEnvironment(environment);
+    loader.start(rsync, {});
+    if (!loader.waitForStarted() || !loader.waitForFinished() || loader.exitStatus() != QProcess::NormalExit
+        || loader.exitCode() != 0) {
+        return false;
+    }
+    QStringList files {rsync};
+    QStringList libraryDirs;
+    for (const QByteArray &line : loader.readAllStandardOutput().split('\n')) {
+        for (const QByteArray &field : line.simplified().split(' ')) {
+            if (field.startsWith('/')) {
+                const QString file = QFile::decodeName(field);
+                if (!files.contains(file)) {
+                    files << file;
+                    libraryDirs << QFileInfo(file).path();
+                }
+            }
+        }
+    }
+    for (const QString &file : std::as_const(files)) {
+        const QFileInfo info(file);
+        if (!info.isFile() || info.ownerId() != 0 || !(info.permissions() & QFileDevice::ReadOther)) {
+            return false;
+        }
+        mounts << "--ro-bind" << file << file;
+    }
+    libraryDirs.removeDuplicates();
+    mounts << "--setenv" << "LD_LIBRARY_PATH" << libraryDirs.join(':');
+    return true;
+}
+
+int runConfinedRsync(const QString &source, const QString &destination, QStringList rsyncArgs)
+{
+    const QString rsync = resolveTool(QStringLiteral("rsync"));
+    const QString bwrap = resolveTool(QStringLiteral("bwrap"));
+    if (rsync.isEmpty() || bwrap.isEmpty()) {
+        printError(QStringLiteral("Copying requires rsync and bubblewrap."));
+        return 1;
+    }
+    QStringList args {"--unshare-pid", "--unshare-net", "--die-with-parent", "--clearenv",
+                      "--dev-bind", "/dev/null", "/dev/null"};
+    if (!appendRsyncRuntime(rsync, args)) {
+        printError(QStringLiteral("Could not load the system rsync runtime."));
+        return 1;
+    }
+    const int from = openCopyDirectory(source);
+    if (from < 0) {
+        printError(QStringLiteral("Could not open source %1: %2").arg(source, QString::fromLocal8Bit(strerror(errno))));
+        return 1;
+    }
+    const auto closeFrom = qScopeGuard([from] { close(from); });
+    const int to = openCopyDestination(destination);
+    if (to < 0) {
+        printError(QStringLiteral("Could not open destination %1: %2").arg(destination, QString::fromLocal8Bit(strerror(errno))));
+        return 1;
+    }
+    const auto closeTo = qScopeGuard([to] { close(to); });
+    args << "--ro-bind-fd" << QString::number(from) << "/source"
+         << "--bind-fd" << QString::number(to) << "/destination" << "--remount-ro" << "/"
+         << "--cap-drop" << "ALL";
+    for (const QString &cap : {"CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID", "CAP_MKNOD"}) {
+        args << "--cap-add" << cap;
+    }
+    args << "--" << rsync;
+    rsyncArgs << "--numeric-ids" << "/source/" << "/destination/";
+    QProcess process;
+    process.setProcessChannelMode(QProcess::ForwardedChannels);
+    process.setChildProcessModifier([from, to] {
+        if (fcntl(from, F_SETFD, 0) < 0 || fcntl(to, F_SETFD, 0) < 0) {
+            _exit(1);
+        }
+    });
+    process.start(bwrap, args + rsyncArgs);
+    if (!process.waitForStarted()) {
+        printError(process.errorString());
+        return 1;
+    }
+    process.closeWriteChannel();
+    process.waitForFinished(-1);
+    return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : 1;
+}
+
 [[nodiscard]] int opRsyncCopy(const QStringList &args)
 {
     // <from-user> <from-dir under that home> <to-dir> <sync|copy> [<to-user>]
@@ -936,10 +1043,7 @@ int opRewriteHomePaths(const QStringList &args)
         // Numeric IDs: the account's login group need not share its name.
         rsyncArgs << QStringLiteral("--chown=%1:%2").arg(toUid).arg(toGid);
     }
-    // Preserve rsync's "copy directory contents" semantics: the source always
-    // carried a trailing slash in the original call.
-    rsyncArgs << (fromSafe + '/') << toSafe;
-    return runToolStreaming(QStringLiteral("rsync"), rsyncArgs);
+    return runConfinedRsync(fromSafe, toSafe, rsyncArgs);
 }
 
 // In every section of the INI-style file `path` whose header is one of

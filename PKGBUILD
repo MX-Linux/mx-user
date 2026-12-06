@@ -6,7 +6,7 @@ pkgdesc="Simple user configuration tool"
 arch=('x86_64')
 url="https://github.com/MX-Linux/mx-user"
 license=('GPL3')
-depends=('qt6-base' 'polkit' 'rsync' 'shadow')
+depends=('bubblewrap>=0.10' 'qt6-base' 'polkit' 'rsync' 'shadow')
 makedepends=('cmake' 'ninja' 'qt6-tools')
 source=()
 sha256sums=()
