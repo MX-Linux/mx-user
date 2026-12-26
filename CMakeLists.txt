@@ -280,3 +280,13 @@ install(TARGETS mx-user
 install(TARGETS helper
     RUNTIME DESTINATION ${HELPER_INSTALL_DIR}
 )
+
+option(BUILD_TESTING "Build tests" OFF)
+if(BUILD_TESTING)
+    enable_testing()
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_executable(test_profilecopy tests/test_profilecopy.cpp profilecopy.cpp)
+    target_link_libraries(test_profilecopy PRIVATE Qt6::Core Qt6::Test)
+    add_test(NAME test_profilecopy COMMAND test_profilecopy)
+    set_tests_properties(test_profilecopy PROPERTIES TIMEOUT 20)
+endif()
