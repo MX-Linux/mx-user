@@ -208,6 +208,7 @@ struct Entry
     dev_t rdev {};
     FileAttributes attrs {};
     bool readable = true;
+    bool scanComplete = true;
     bool pruneUnlisted = true;
     using Children = std::map<Name, Entry>;
     std::unique_ptr<Children> children; // allocated only for scanned directories
@@ -254,6 +255,7 @@ public:
             fail("Repeated source directory " + path, ELOOP);
         }
         const auto leave = qScopeGuard([&] { scanning.erase(id); });
+        const auto before = warnings;
         entry.children = std::make_unique<Entry::Children>();
         for (const Name &name : names(dir, path)) {
             const Name childPath = path + "/" + name;
@@ -276,6 +278,7 @@ public:
                 warn(error.what(), error.kind);
             }
         }
+        entry.scanComplete = warnings == before;
     }
 
     void copy(int from, int to, Entry &entry, const Name &path, bool sync)
@@ -385,11 +388,15 @@ private:
     std::set<Inode> removing;
     Warning mostSevere = Warning::Metadata;
     size_t warnings = 0;
+    size_t contentWarnings = 0;
     Name lastWarning;
 
     void warn(const Name &message, Warning kind = Warning::SkippedEntry)
     {
         ++warnings;
+        if (kind != Warning::Metadata) {
+            ++contentWarnings;
+        }
         if (kind >= mostSevere) {
             mostSevere = kind;
             lastWarning = message;
@@ -453,16 +460,12 @@ private:
             failDestinationEntry(childPath);
         }
         if (S_ISDIR(child.attrs.mode)) {
-            if (!exists || !S_ISDIR(dest.st_mode)) {
-                if (exists && unlinkat(to, name.c_str(), 0) < 0) {
-                    failDestinationEntry(childPath);
-                }
-                if (mkdirat(to, name.c_str(), 0700) < 0) {
-                    if (exists) {
-                        fail(childPath); // The old entry has already been removed.
-                    }
-                    failDestinationEntry(childPath);
-                }
+            if (exists && !S_ISDIR(dest.st_mode)) {
+                replaceWithDirectory(source.get(), to, name, child, childPath, sync);
+                return;
+            }
+            if (!exists && mkdirat(to, name.c_str(), 0700) < 0) {
+                failDestinationEntry(childPath);
             }
             Fd childDest = openDestinationChild(to, name, directoryFlags, childPath);
             copy(source.get(), childDest.get(), child, childPath, sync);
@@ -489,6 +492,37 @@ private:
                 }
             }
             copySpecial(source.get(), to, name, child, childPath, sync);
+        }
+    }
+
+    void replaceWithDirectory(int source, int dest, const Name &name, Entry &child, const Name &path, bool sync)
+    {
+        // copy() skips entries that failed during scan without warning again.
+        if (!child.scanComplete) {
+            throw DestinationEntryError("Incomplete source directory: " + path);
+        }
+        // Keep the original in place until the entire replacement is ready.
+        const Name temp = ".mx-user-" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+        if (mkdirat(dest, temp.c_str(), 0700) < 0) {
+            failDestinationEntry(path);
+        }
+        try {
+            Fd stage = openDestinationChild(dest, temp, directoryFlags, path);
+            const auto before = contentWarnings;
+            copy(source, stage.get(), child, path, sync);
+            if (contentWarnings != before) {
+                throw DestinationEntryError("Incomplete replacement directory: " + path);
+            }
+            // Filesystems without atomic exchange must keep the original too.
+            if (renameat2(dest, temp.c_str(), dest, name.c_str(), RENAME_EXCHANGE) < 0) {
+                failDestinationEntry(path);
+            }
+        } catch (...) {
+            removeEntry(dest, temp, path);
+            throw;
+        }
+        if (unlinkat(dest, temp.c_str(), 0) < 0) {
+            fail(path);
         }
     }
 

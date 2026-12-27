@@ -1,5 +1,7 @@
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -68,6 +70,47 @@ private slots:
         QCOMPARE(copyProfile(source.path(), dest.path(), true, std::nullopt), ProfileCopyResult::Complete);
         checkFile(dest.filePath("Notes"), "keep");
         QVERIFY(!dest.exists("notes"));
+    }
+
+    void incompleteScanPreservesConflictingFile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QDir source(dir.filePath("source"));
+        const QDir dest(dir.filePath("destination"));
+        QVERIFY(source.mkpath("notes/sub/hidden"));
+        QVERIFY(dest.mkpath("."));
+        writeFile(source.filePath("notes/a"), "readable");
+        writeFile(dest.filePath("notes"), "original");
+        const QString hidden = source.filePath("notes/sub/hidden");
+        const auto permissions = QFile::permissions(hidden);
+        QVERIFY(QFile::setPermissions(hidden, {}));
+        const auto restore = qScopeGuard([&] { QFile::setPermissions(hidden, permissions); });
+        if (QFileInfo(hidden).isReadable()) {
+            QSKIP("Requires an unprivileged user");
+        }
+
+        for (bool sync : {false, true}) {
+            QCOMPARE(copyProfile(source.path(), dest.path(), sync, std::nullopt), ProfileCopyResult::Failed);
+            checkFile(dest.filePath("notes"), "original");
+            QCOMPARE(dest.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList {"notes"});
+        }
+    }
+
+    void directoryReplacesFileAfterCopy()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QDir source(dir.filePath("source"));
+        const QDir dest(dir.filePath("destination"));
+        QVERIFY(source.mkpath("notes"));
+        QVERIFY(dest.mkpath("."));
+        writeFile(source.filePath("notes/draft"), "updated");
+        writeFile(dest.filePath("notes"), "old");
+
+        QCOMPARE(copyProfile(source.path(), dest.path(), false, std::nullopt), ProfileCopyResult::Complete);
+        checkFile(dest.filePath("notes/draft"), "updated");
+        QCOMPARE(dest.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList {"notes"});
     }
 
     void fileReplacingNonemptyDirectoryRequiresSync()
