@@ -3,6 +3,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <unistd.h>
+
 #include "../profilecopy.h"
 
 class TestProfileCopy : public QObject
@@ -46,6 +48,26 @@ private slots:
         QVERIFY(!dest.exists(".config/old"));
         checkFile(dest.filePath(".config/settings"), "new settings");
         checkFile(dir.filePath("unrelated"), "outside the profile");
+    }
+
+    void syncPrunesDistinctHardLinkWithDifferentCase()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QDir source(dir.filePath("source"));
+        const QDir dest(dir.filePath("destination"));
+        QVERIFY(source.mkpath("."));
+        QVERIFY(dest.mkpath("."));
+        writeFile(source.filePath("Notes"), "keep");
+        QCOMPARE(copyProfile(source.path(), dest.path(), false, std::nullopt), ProfileCopyResult::Complete);
+        if (dest.exists("notes") || ::link(QFile::encodeName(dest.filePath("Notes")).constData(),
+                                          QFile::encodeName(dest.filePath("notes")).constData()) != 0) {
+            QSKIP("Requires distinct names and hard links");
+        }
+
+        QCOMPARE(copyProfile(source.path(), dest.path(), true, std::nullopt), ProfileCopyResult::Complete);
+        checkFile(dest.filePath("Notes"), "keep");
+        QVERIFY(!dest.exists("notes"));
     }
 
     void fileReplacingNonemptyDirectoryRequiresSync()

@@ -320,16 +320,59 @@ public:
     void prune(int dir, const Entry &entry, const Name &path)
     {
         checkDestination(dir, path);
+        std::map<Name, const Entry *> matches;
         for (const auto &name : names(dir, path)) {
-            const Name childPath = path + "/" + name;
             const auto it = entry.children->find(name);
-            if (it == entry.children->end()) {
+            matches.emplace(name, it == entry.children->end() ? nullptr : &it->second);
+        }
+
+        // A case-preserving filesystem can return "photos" for a lookup of
+        // "Photos". Resolve missing spellings before deleting or descending.
+        // Exact names keep ordinary hard links distinct.
+        std::map<Inode, Name> byIdentity;
+        for (const auto &[name, child] : *entry.children) {
+            if (matches.contains(name)) {
+                continue;
+            }
+            struct stat st {};
+            if (fstatat(dir, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) < 0) {
+                // Skipped entries (e.g. unsupported symlinks on FAT) may
+                // have no destination at all.
+                if (errno == ENOENT || (!child.readable && !entry.pruneUnlisted)) {
+                    continue;
+                }
+                fail(path + "/" + name);
+            }
+            if (byIdentity.empty()) {
+                for (const auto &[listed, match] : matches) {
+                    struct stat dest {};
+                    if (fstatat(dir, listed.c_str(), &dest, AT_SYMLINK_NOFOLLOW) < 0) {
+                        fail(path + "/" + listed);
+                    }
+                    auto [it, unique] = byIdentity.emplace(inode(dest), listed);
+                    if (!unique) {
+                        it->second.clear();
+                    }
+                }
+            }
+            const auto alias = byIdentity.find(inode(st));
+            if (alias == byIdentity.end() || alias->second.empty() || matches.at(alias->second)) {
+                // An unstable identity or a name collision makes pruning unsafe.
+                warn("Ambiguous destination name: " + path + "/" + name);
+                return;
+            }
+            matches.at(alias->second) = &child;
+        }
+
+        for (const auto &[name, match] : matches) {
+            const Name childPath = path + "/" + name;
+            if (!match) {
                 if (entry.pruneUnlisted) {
                     removeEntry(dir, name, childPath);
                 }
-            } else if (it->second.readable && it->second.children) {
+            } else if (match->readable && match->children) {
                 Fd child(openat(dir, name.c_str(), directoryFlags), childPath);
-                prune(child.get(), it->second, childPath);
+                prune(child.get(), *match, childPath);
             }
         }
         setAttributes(dir, entry.attrs, path);
